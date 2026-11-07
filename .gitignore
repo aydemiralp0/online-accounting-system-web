@@ -10,6 +10,9 @@ coverage/
 __pycache__/
 *.pyc
 *.log
+database/*.db
+database/*.db-shm
+database/*.db-wal
 
 # Local tools and operating system files
 .idea/
