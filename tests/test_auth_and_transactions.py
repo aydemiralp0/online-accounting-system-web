@@ -38,6 +38,7 @@ class AuthAndTransactionsTestCase(unittest.TestCase):
             conn.close()
 
         server.app.config["TESTING"] = True
+        server.clear_rate_limits()
         self.client = server.app.test_client()
 
     def tearDown(self):
