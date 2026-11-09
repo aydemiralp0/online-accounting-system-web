@@ -1,15 +1,25 @@
 """Local Flask API for the Hesap income and expense screen."""
 
+import csv
 from datetime import date
 from functools import wraps
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
 import secrets
 import sqlite3
 
-from flask import Flask, jsonify, redirect, request, send_from_directory, session
+from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
+
+try:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    from reportlab.lib import colors
+    HAVE_REPORTLAB = True
+except ImportError:
+    HAVE_REPORTLAB = False
 
 
 ROOT = Path(__file__).resolve().parent
@@ -1017,6 +1027,440 @@ def dashboard_summary():
             "pending_invoices": pending_invoices_list,
         }
     })
+
+
+# --- Raporlama ve Dışa Aktarma (Export: CSV & PDF) API Uçları ---
+
+def tr_pdf_safe(text):
+    if not text:
+        return ""
+    tr_map = str.maketrans({
+        "ı": "i", "İ": "I", "ğ": "g", "Ğ": "G",
+        "ş": "s", "Ş": "S", "ç": "c", "Ç": "C",
+        "ö": "o", "Ö": "O", "ü": "u", "Ü": "U"
+    })
+    return str(text).translate(tr_map)
+
+
+def generate_invoice_pdf(business_name, invoice, items, payments):
+    if not HAVE_REPORTLAB:
+        raise RuntimeError("PDF oluşturucu kütüphane (reportlab) yüklü değil.")
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+
+    # Header / Title
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(50, height - 60, tr_pdf_safe(business_name))
+    c.setFont("Helvetica", 9)
+    c.drawString(50, height - 75, "Hesap — On Muhasebe ve Fatura Sistemi")
+
+    c.setFont("Helvetica-Bold", 16)
+    c.drawRightString(width - 50, height - 60, "FATURA")
+    c.setFont("Helvetica", 10)
+    c.drawRightString(width - 50, height - 75, f"No: {invoice['invoice_number']}")
+
+    # Line separator
+    c.setLineWidth(1)
+    c.setStrokeColor(colors.HexColor("#24745b"))
+    c.line(50, height - 85, width - 50, height - 85)
+
+    # Info Grid: Customer & Invoice Details
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(50, height - 110, "MUSTERI:")
+    c.setFont("Helvetica", 10)
+    c.drawString(50, height - 125, tr_pdf_safe(invoice["customer_name"]))
+    if invoice.get("customer_email"):
+        c.drawString(50, height - 140, invoice["customer_email"])
+
+    c.setFont("Helvetica-Bold", 10)
+    c.drawRightString(width - 160, height - 110, "Duzenleme Tarihi:")
+    c.drawRightString(width - 160, height - 125, "Vade Tarihi:")
+    c.drawRightString(width - 160, height - 140, "Durum:")
+
+    c.setFont("Helvetica", 10)
+    c.drawString(width - 150, height - 110, invoice["issue_date"])
+    c.drawString(width - 150, height - 125, invoice["due_date"])
+
+    status_tr = {
+        "unpaid": "ODENMEDI",
+        "partially_paid": "KISMI ODENDI",
+        "paid": "ODENDI",
+        "cancelled": "IPTAL EDILDI"
+    }.get(invoice["status"], invoice["status"].upper())
+    c.drawString(width - 150, height - 140, status_tr)
+
+    # Table Header
+    y = height - 180
+    c.setFillColor(colors.HexColor("#f4f7f5"))
+    c.rect(50, y - 5, width - 100, 20, fill=True, stroke=False)
+
+    c.setFillColor(colors.HexColor("#1b3b2b"))
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(60, y, "ACIKLAMA")
+    c.drawRightString(360, y, "MIKTAR")
+    c.drawRightString(450, y, "BIRIM FIYAT")
+    c.drawRightString(width - 60, y, "TUTAR")
+
+    # Table Rows
+    c.setFont("Helvetica", 9)
+    c.setFillColor(colors.black)
+    y -= 20
+    for it in items:
+        unit_tl = it["unit_amount_cents"] / 100
+        line_total_tl = (it["quantity"] * it["unit_amount_cents"]) / 100
+        c.drawString(60, y, tr_pdf_safe(it["description"][:45]))
+        c.drawRightString(360, y, str(it["quantity"]))
+        c.drawRightString(450, y, f"{unit_tl:,.2f} TL")
+        c.drawRightString(width - 60, y, f"{line_total_tl:,.2f} TL")
+        y -= 18
+
+    # Totals Section
+    c.setStrokeColor(colors.HexColor("#dddddd"))
+    c.line(50, y + 8, width - 50, y + 8)
+    y -= 15
+
+    total_tl = invoice["total_cents"] / 100
+    paid_tl = invoice["paid_cents"] / 100
+    rem_tl = invoice["remaining_cents"] / 100
+
+    c.setFont("Helvetica-Bold", 10)
+    c.drawRightString(450, y, "GENEL TOPLAM:")
+    c.drawRightString(width - 60, y, f"{total_tl:,.2f} TL")
+    y -= 15
+
+    c.drawRightString(450, y, "TAHSIL EDILEN:")
+    c.drawRightString(width - 60, y, f"{paid_tl:,.2f} TL")
+    y -= 15
+
+    c.setFont("Helvetica-Bold", 11)
+    c.setFillColor(colors.HexColor("#b34e42") if rem_tl > 0 else colors.HexColor("#24745b"))
+    c.drawRightString(450, y, "KALAN BAKIYE:")
+    c.drawRightString(width - 60, y, f"{rem_tl:,.2f} TL")
+
+    # Footer note
+    c.setFont("Helvetica-Oblique", 8)
+    c.setFillColor(colors.HexColor("#777777"))
+    c.drawString(50, 40, "Hesap On Muhasebe Sistemi tarafindan otomatik olusturulmustur.")
+
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def generate_summary_pdf(business_name, year, month, cards, categories_breakdown):
+    if not HAVE_REPORTLAB:
+        raise RuntimeError("PDF oluşturucu kütüphane (reportlab) yüklü değil.")
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+
+    month_name = MONTH_NAMES_TR[month - 1] if 1 <= month <= 12 else str(month)
+
+    # Header
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(50, height - 60, tr_pdf_safe(business_name))
+    c.setFont("Helvetica", 9)
+    c.drawString(50, height - 75, "Mali Durum Ozet Raporu")
+
+    c.setFont("Helvetica-Bold", 14)
+    c.drawRightString(width - 50, height - 60, f"{tr_pdf_safe(month_name)} {year}")
+
+    c.setLineWidth(1)
+    c.setStrokeColor(colors.HexColor("#24745b"))
+    c.line(50, height - 85, width - 50, height - 85)
+
+    y = height - 120
+    inc_tl = cards["income_cents"] / 100
+    exp_tl = cards["expense_cents"] / 100
+    net_tl = cards["net_cents"] / 100
+    rec_tl = cards["pending_receivables_cents"] / 100
+
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(50, y, "DONEM MALI GOSTERGELERI:")
+    y -= 22
+
+    metrics = [
+        ("Toplam Tahsil Edilen Gelir", f"{inc_tl:,.2f} TL"),
+        ("Toplam Odenen Gider", f"{exp_tl:,.2f} TL"),
+        ("Donem Farki (Net Kar/Zarar)", f"{net_tl:,.2f} TL"),
+        ("Bekleyen Toplam Alacaklar (Faturalar)", f"{rec_tl:,.2f} TL"),
+    ]
+
+    for label, val in metrics:
+        c.setFont("Helvetica", 9)
+        c.drawString(60, y, tr_pdf_safe(label))
+        c.setFont("Helvetica-Bold", 9)
+        c.drawRightString(width - 60, y, val)
+        y -= 16
+
+    y -= 15
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(50, y, "GIDERLERIN KATEGORI DAGILIMI:")
+    y -= 20
+
+    c.setFillColor(colors.HexColor("#f4f7f5"))
+    c.rect(50, y - 5, width - 100, 20, fill=True, stroke=False)
+    c.setFillColor(colors.HexColor("#1b3b2b"))
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(60, y, "KATEGORI")
+    c.drawRightString(380, y, "TUTAR")
+    c.drawRightString(width - 60, y, "ORAN")
+
+    c.setFont("Helvetica", 9)
+    c.setFillColor(colors.black)
+    y -= 20
+    if not categories_breakdown:
+        c.drawString(60, y, "Bu donemde kayitli gider bulunmamaktadir.")
+        y -= 20
+    else:
+        for cat in categories_breakdown:
+            c_tl = cat["cents"] / 100
+            c.drawString(60, y, tr_pdf_safe(cat["category"]))
+            c.drawRightString(380, y, f"{c_tl:,.2f} TL")
+            c.drawRightString(width - 60, y, f"%{cat['percentage']:.1f}")
+            y -= 16
+
+    c.setFont("Helvetica-Oblique", 8)
+    c.setFillColor(colors.HexColor("#777777"))
+    c.drawString(50, 40, "Hesap On Muhasebe Sistemi tarafindan otomatik olusturulmustur.")
+
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.getvalue()
+
+
+@app.get("/api/reports/transactions/export")
+@login_required
+def export_transactions_csv():
+    kind = request.args.get("type", "").strip()
+    month = request.args.get("month", "").strip()
+    business_id = session["business_id"]
+
+    sql = """
+        SELECT t.transaction_date, t.type, c.name AS category, t.description, t.amount_cents
+        FROM transactions t
+        JOIN categories c ON c.id = t.category_id
+        WHERE t.business_id = ?
+    """
+    params = [business_id]
+    if kind in ("income", "expense"):
+        sql += " AND t.type = ?"
+        params.append(kind)
+    if month:
+        sql += " AND t.transaction_date LIKE ?"
+        params.append(f"{month}%")
+
+    sql += " ORDER BY t.transaction_date DESC, t.id DESC"
+
+    with db() as connection:
+        rows = connection.execute(sql, params).fetchall()
+
+    output = io.StringIO()
+    writer = csv.writer(output, delimiter=";")
+    writer.writerow(["Tarih", "İşlem Türü", "Kategori", "Açıklama", "Tutar (TL)"])
+
+    for r in rows:
+        type_label = "Gelir" if r["type"] == "income" else "Gider"
+        amount_tl = f"{r['amount_cents'] / 100:.2f}".replace(".", ",")
+        writer.writerow([r["transaction_date"], type_label, r["category"], r["description"], amount_tl])
+
+    csv_data = "\ufeff" + output.getvalue()
+    filename = f"hesap_islemler_{date.today().isoformat()}.csv"
+
+    return Response(
+        csv_data.encode("utf-8"),
+        mimetype="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Type": "text/csv; charset=utf-8"
+        }
+    )
+
+
+@app.get("/api/reports/invoices/export")
+@login_required
+def export_invoices_csv():
+    business_id = session["business_id"]
+    sql = """
+        SELECT 
+            i.invoice_number, c.name AS customer_name, i.issue_date, i.due_date, i.status,
+            COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+            COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
+        FROM invoices i
+        JOIN customers c ON c.id = i.customer_id
+        WHERE i.business_id = ?
+        ORDER BY i.issue_date DESC, i.id DESC
+    """
+    with db() as connection:
+        rows = connection.execute(sql, (business_id,)).fetchall()
+
+    output = io.StringIO()
+    writer = csv.writer(output, delimiter=";")
+    writer.writerow([
+        "Fatura No", "Müşteri", "Düzenleme Tarihi", "Vade Tarihi",
+        "Durum", "Toplam Tutar (TL)", "Tahsil Edilen (TL)", "Kalan Bakiye (TL)"
+    ])
+
+    status_labels = {
+        "unpaid": "Ödenmedi",
+        "partially_paid": "Kısmi Ödendi",
+        "paid": "Ödendi",
+        "cancelled": "İptal Edildi"
+    }
+
+    for r in rows:
+        rem_cents = max(0, r["total_cents"] - r["paid_cents"])
+        total_tl = f"{r['total_cents'] / 100:.2f}".replace(".", ",")
+        paid_tl = f"{r['paid_cents'] / 100:.2f}".replace(".", ",")
+        rem_tl = f"{rem_cents / 100:.2f}".replace(".", ",")
+        st = status_labels.get(r["status"], r["status"])
+
+        writer.writerow([
+            r["invoice_number"], r["customer_name"], r["issue_date"], r["due_date"],
+            st, total_tl, paid_tl, rem_tl
+        ])
+
+    csv_data = "\ufeff" + output.getvalue()
+    filename = f"hesap_faturalar_{date.today().isoformat()}.csv"
+
+    return Response(
+        csv_data.encode("utf-8"),
+        mimetype="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Type": "text/csv; charset=utf-8"
+        }
+    )
+
+
+@app.get("/api/reports/invoices/<int:invoice_id>/pdf")
+@login_required
+def export_invoice_pdf(invoice_id):
+    if not HAVE_REPORTLAB:
+        return jsonify(error="PDF servisi için 'reportlab' kütüphanesi kurulu olmalıdır."), 501
+
+    business_id = session["business_id"]
+    with db() as connection:
+        biz = connection.execute("SELECT name FROM businesses WHERE id = ?", (business_id,)).fetchone()
+        biz_name = biz["name"] if biz else "İşletmem"
+
+        row = connection.execute("""
+            SELECT 
+                i.id, i.customer_id, c.name AS customer_name, c.email AS customer_email,
+                i.invoice_number, i.issue_date, i.due_date, i.status, i.created_at,
+                COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
+            FROM invoices i
+            JOIN customers c ON c.id = i.customer_id
+            WHERE i.id = ? AND i.business_id = ?
+        """, (invoice_id, business_id)).fetchone()
+
+        if row is None:
+            return jsonify(error="Fatura bulunamadı."), 404
+
+        items = connection.execute("""
+            SELECT id, description, quantity, unit_amount_cents
+            FROM invoice_items WHERE invoice_id = ? ORDER BY id ASC
+        """, (invoice_id,)).fetchall()
+
+        payments = connection.execute("""
+            SELECT id, amount_cents, payment_date, transaction_id, created_at
+            FROM invoice_payments WHERE invoice_id = ? ORDER BY payment_date ASC, id ASC
+        """, (invoice_id,)).fetchall()
+
+    inv_dict = as_invoice_summary(row)
+    pdf_bytes = generate_invoice_pdf(biz_name, inv_dict, items, payments)
+    filename = f"fatura_{inv_dict['invoice_number']}.pdf"
+
+    return Response(
+        pdf_bytes,
+        mimetype="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
+
+
+@app.get("/api/reports/summary/pdf")
+@login_required
+def export_summary_pdf():
+    if not HAVE_REPORTLAB:
+        return jsonify(error="PDF servisi için 'reportlab' kütüphanesi kurulu olmalıdır."), 501
+
+    today = date.today()
+    year = request.args.get("year", type=int) or today.year
+    month = request.args.get("month", type=int) or today.month
+
+    if not (2000 <= year <= 2100) or not (1 <= month <= 12):
+        return jsonify(error="Geçersiz dönem parametreleri."), 400
+
+    business_id = session["business_id"]
+    month_str = f"{year}-{month:02d}"
+
+    with db() as connection:
+        biz = connection.execute("SELECT name FROM businesses WHERE id = ?", (business_id,)).fetchone()
+        biz_name = biz["name"] if biz else "İşletmem"
+
+        rows_m = connection.execute("""
+            SELECT type, COALESCE(SUM(amount_cents), 0) AS total
+            FROM transactions
+            WHERE business_id = ? AND transaction_date LIKE ?
+            GROUP BY type
+        """, (business_id, f"{month_str}-%")).fetchall()
+
+        m_inc = 0
+        m_exp = 0
+        for r in rows_m:
+            if r["type"] == "income":
+                m_inc = r["total"]
+            elif r["type"] == "expense":
+                m_exp = r["total"]
+
+        pending_rows = connection.execute("""
+            SELECT 
+                i.id,
+                COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
+            FROM invoices i
+            WHERE i.business_id = ? AND i.status IN ('unpaid', 'partially_paid')
+        """, (business_id,)).fetchall()
+
+        pending_tot = sum(max(0, p["total_cents"] - p["paid_cents"]) for p in pending_rows)
+
+        cat_rows = connection.execute("""
+            SELECT c.name AS category, SUM(t.amount_cents) AS total_cents
+            FROM transactions t
+            JOIN categories c ON c.id = t.category_id
+            WHERE t.business_id = ? AND t.type = 'expense' AND t.transaction_date LIKE ?
+            GROUP BY c.id
+            ORDER BY total_cents DESC
+        """, (business_id, f"{month_str}-%")).fetchall()
+
+        categories_breakdown = []
+        for cr in cat_rows:
+            pct = round((cr["total_cents"] / m_exp * 100), 1) if m_exp > 0 else 0.0
+            categories_breakdown.append({
+                "category": cr["category"],
+                "cents": cr["total_cents"],
+                "percentage": pct,
+            })
+
+    cards = {
+        "income_cents": m_inc,
+        "expense_cents": m_exp,
+        "net_cents": m_inc - m_exp,
+        "pending_receivables_cents": pending_tot,
+    }
+
+    pdf_bytes = generate_summary_pdf(biz_name, year, month, cards, categories_breakdown)
+    filename = f"mali_ozet_{year}_{month:02d}.pdf"
+
+    return Response(
+        pdf_bytes,
+        mimetype="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
 
 
 if __name__ == "__main__":
