@@ -7,6 +7,11 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 const validDate = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
 let records = [], editingId = null, toastTimer;
 const themeButton = $("theme-toggle");
+$("logout-button").addEventListener("click", async () => {
+ const button = $("logout-button"); button.disabled = true;
+ try { await api("/api/auth/logout", { method: "POST" }); location.href = "/giris"; }
+ catch (error) { button.disabled = false; notify(error.message); }
+});
 function setTheme(theme) {
  document.documentElement.dataset.theme = theme;
  const dark = theme === "dark";
