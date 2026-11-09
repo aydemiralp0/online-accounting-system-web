@@ -5,6 +5,7 @@ from functools import wraps
 import hashlib
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 
@@ -146,10 +147,10 @@ def register():
     if not isinstance(username, str) or not isinstance(password, str):
         return jsonify(error="Kullanıcı adı ve şifre gerekli."), 400
     username, password = username.strip(), password
-    if len(username) < 3 or len(username) > 40 or not username.replace("_", "").isalnum():
-        return jsonify(error="Kullanıcı adı 3–40 karakter olmalı; harf, sayı veya _ kullanın."), 400
-    if len(password) < 4 or len(password) > 128:
-        return jsonify(error="Şifre en az 4 karakter olmalıdır."), 400
+    if not re.fullmatch(r"[A-Za-z0-9_]{3,40}", username):
+        return jsonify(error="Kullanıcı adı 3–40 karakter olmalı; İngilizce harf, sayı veya _ kullanın."), 400
+    if len(password) < 8 or len(password) > 128:
+        return jsonify(error="Şifre en az 8 karakter olmalıdır."), 400
     try:
         with db() as connection:
             cursor = connection.execute("INSERT INTO businesses (name) VALUES (?)", (f"{username} işletmesi",))
@@ -164,7 +165,7 @@ def register():
         return jsonify(error="Bu kullanıcı adı zaten kullanılıyor."), 409
     session.clear()
     session["user_id"], session["username"], session["business_id"] = user_id, username, business_id
-    return jsonify(username=username), 201
+    return jsonify(username=username, message="Kayıt başarılı. Hesabınız açılıyor…"), 201
 
 
 @app.post("/api/auth/logout")

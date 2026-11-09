@@ -14,18 +14,17 @@
   <h1 id="auth-title">Hesabınıza giriş yapın</h1>
   <p class="subtitle" id="auth-subtitle">Gelir ve giderlerinizi yönetmek için oturum açın.</p>
   <form id="auth-form">
-   <label>Kullanıcı adı<input id="username" autocomplete="username" minlength="3" maxlength="40" required></label>
-   <label>Şifre<input id="password" type="password" autocomplete="current-password" minlength="4" required></label>
-   <p class="auth-message" id="auth-message" role="alert"></p>
+   <label>Kullanıcı adı<input id="username" autocomplete="username" minlength="3" maxlength="40" pattern="[A-Za-z0-9_]{3,40}" title="3–40 karakter; İngilizce harf, sayı veya alt çizgi kullanın." required></label>
+   <label>Şifre<input id="password" type="password" autocomplete="current-password" minlength="4" maxlength="128" required></label>
+   <p class="auth-message" id="auth-message" role="status" aria-live="polite"></p>
    <button class="primary auth-submit" id="auth-submit" type="submit">Giriş yap</button>
   </form>
   <p class="auth-switch"><span id="switch-copy">Hesabınız yok mu?</span> <button id="switch-mode" type="button">Hesap oluştur</button></p>
-  <p class="demo-note" id="demo-note">Başlangıç hesabı: kullanıcı adı <strong>user</strong>, şifre <strong>user</strong>.</p>
  </main>
  <script>
- const form=document.getElementById('auth-form'), message=document.getElementById('auth-message'); let registering=false;
- document.getElementById('switch-mode').addEventListener('click',()=>{registering=!registering;document.getElementById('auth-title').textContent=registering?'Yeni hesap oluştur':'Hesabınıza giriş yapın';document.getElementById('auth-subtitle').textContent=registering?'Yeni hesabınız için bir kullanıcı adı ve şifre belirleyin.':'Gelir ve giderlerinizi yönetmek için oturum açın.';document.getElementById('auth-submit').textContent=registering?'Hesap oluştur':'Giriş yap';document.getElementById('switch-copy').textContent=registering?'Zaten hesabınız var mı?':'Hesabınız yok mu?';document.getElementById('switch-mode').textContent=registering?'Giriş yap':'Hesap oluştur';document.getElementById('demo-note').hidden=registering;document.getElementById('password').autocomplete=registering?'new-password':'current-password';message.textContent='';});
- form.addEventListener('submit',async event=>{event.preventDefault();message.textContent='';try{const response=await fetch(registering?'/api/auth/register':'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:document.getElementById('username').value,password:document.getElementById('password').value})});const data=await response.json();if(!response.ok)throw new Error(data.error||'İşlem tamamlanamadı.');location.href='/';}catch(error){message.textContent=error.message;}});
+ const form=document.getElementById('auth-form'), message=document.getElementById('auth-message'), password=document.getElementById('password'), submit=document.getElementById('auth-submit'); let registering=false;
+ document.getElementById('switch-mode').addEventListener('click',()=>{registering=!registering;document.getElementById('auth-title').textContent=registering?'Yeni hesap oluştur':'Hesabınıza giriş yapın';document.getElementById('auth-subtitle').textContent=registering?'Yeni hesabınız için bir kullanıcı adı ve şifre belirleyin.':'Gelir ve giderlerinizi yönetmek için oturum açın.';submit.textContent=registering?'Hesap oluştur':'Giriş yap';document.getElementById('switch-copy').textContent=registering?'Zaten hesabınız var mı?':'Hesabınız yok mu?';document.getElementById('switch-mode').textContent=registering?'Giriş yap':'Hesap oluştur';password.autocomplete=registering?'new-password':'current-password';password.minLength=registering?8:4;message.textContent='';});
+ form.addEventListener('submit',async event=>{event.preventDefault();message.textContent='';submit.disabled=true;try{const response=await fetch(registering?'/api/auth/register':'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:document.getElementById('username').value,password:password.value})});const data=await response.json();if(!response.ok)throw new Error(data.error||'İşlem tamamlanamadı.');if(registering){message.style.color='#24745b';message.textContent=data.message;setTimeout(()=>location.href='/',900);}else{location.href='/';}}catch(error){message.style.color='#b34e42';message.textContent=error.message;submit.disabled=false;}});
  </script>
 </body>
 </html>
