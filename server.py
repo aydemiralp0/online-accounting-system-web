@@ -1,5 +1,6 @@
 """Local Flask API for the Hesap income and expense screen."""
 
+from collections import defaultdict
 import csv
 from datetime import date
 from functools import wraps
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import time
 
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
 
@@ -26,6 +28,49 @@ ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "database" / "hesap.db"
 app = Flask(__name__, static_folder=None)
 app.secret_key = os.environ.get("HESAP_SECRET_KEY", "local-development-key-change-before-deployment")
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("HESAP_HTTPS", "0") == "1",
+)
+
+AUTH_RATE_LIMIT_MAX_ATTEMPTS = 10
+AUTH_RATE_LIMIT_WINDOW_SECONDS = 60
+_AUTH_ATTEMPTS = defaultdict(list)
+
+
+def clear_rate_limits():
+    """Clear in-memory rate-limit counters (used by tests)."""
+    _AUTH_ATTEMPTS.clear()
+
+
+def rate_limit_auth(function):
+    """Sliding-window brute-force protection for authentication endpoints."""
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        client_ip = request.remote_addr or "127.0.0.1"
+        key = f"{client_ip}:{request.endpoint}"
+        now = time.monotonic()
+        cutoff = now - AUTH_RATE_LIMIT_WINDOW_SECONDS
+        history = [ts for ts in _AUTH_ATTEMPTS[key] if ts > cutoff]
+        if len(history) >= AUTH_RATE_LIMIT_MAX_ATTEMPTS:
+            _AUTH_ATTEMPTS[key] = history
+            resp = jsonify(error="Çok fazla deneme yapıldı. Lütfen 1 dakika bekleyip tekrar deneyin.")
+            resp.status_code = 429
+            resp.headers["Retry-After"] = str(AUTH_RATE_LIMIT_WINDOW_SECONDS)
+            return resp
+        history.append(now)
+        _AUTH_ATTEMPTS[key] = history
+        return function(*args, **kwargs)
+    return wrapped
+
+
+@app.after_request
+def apply_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 
 def login_required(function):
@@ -269,6 +314,7 @@ def login_page():
 
 
 @app.post("/api/auth/login")
+@rate_limit_auth
 def login():
     data = request.get_json(silent=True) or {}
     username = data.get("username", "")
@@ -290,6 +336,7 @@ def login():
 
 
 @app.post("/api/auth/register")
+@rate_limit_auth
 def register():
     data = request.get_json(silent=True) or {}
     username, password = data.get("username", ""), data.get("password", "")
