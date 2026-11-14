@@ -1014,16 +1014,16 @@ def dashboard_summary():
                 "percentage": pct,
             })
 
-        # 5. En Son 5 Finansal Hareket
+        # 5. Seçilen ayın en son 5 finansal hareketi
         recent_tx_rows = connection.execute("""
             SELECT t.id, t.type, t.amount_cents, t.transaction_date,
                    t.description, c.name AS category
             FROM transactions t
             JOIN categories c ON c.id = t.category_id
-            WHERE t.business_id = ?
+            WHERE t.business_id = ? AND t.transaction_date LIKE ?
             ORDER BY t.transaction_date DESC, t.id DESC
             LIMIT 5
-        """, (business_id,)).fetchall()
+        """, (business_id, f"{month_str}-%")).fetchall()
 
         # 6. Tahsilat Bekleyen İlk 5 Fatura (Vadesi geçenler ve vadesi en yakın olanlar)
         pending_inv_rows = connection.execute("""
