@@ -46,6 +46,21 @@ python database/seed_demo.py
 
 Tarayıcıda [http://127.0.0.1:5500](http://127.0.0.1:5500) adresini açın. Uygulamayı `python -m http.server` veya Live Server ile başlatmayın; arayüzün kayıt API'si Flask sunucusu üzerinden çalışır.
 
+## Yapılandırma ve güvenlik
+
+Sunucu, proje klasöründeki `.env` dosyasını (varsa) açılışta otomatik okur; örnek için `.env.example` dosyasına bakın.
+
+| Değişken | Açıklama |
+| --- | --- |
+| `HESAP_SECRET_KEY` | Oturum çerezlerini imzalayan gizli anahtar. Üretimde zorunludur. |
+| `HESAP_HTTPS` | `1` ise üretim modu: `Secure` çerez, hata ayıklayıcı kapalı ve `HESAP_SECRET_KEY` zorunlu. |
+
+`HESAP_SECRET_KEY` tanımlı değilse (yalnızca geliştirme) sunucu rastgele bir anahtar üretir ve `database/.secret_key` dosyasına kaydeder; böylece sunucu yeniden başladığında oturumlar düşmez. Kodda sabit bir varsayılan anahtar yoktur. Rastgele anahtar üretmek için: `python -c "import secrets; print(secrets.token_hex(32))"`
+
+## Veritabanı güncellemeleri
+
+Açılışta `hesap.db` otomatik olarak güncellenir (`database/init_db.py` içindeki `migrate_schema`). Eski sürümde KDV, `KDV (%20)` adlı ayrı bir fatura kalemi olarak saklanıyordu; bu satırlar yeni `invoices.vat_rate` sütununa dönüştürülür ve fatura toplamları değişmez. Dönüştürme yalnızca tutarı birebir uyuşan satırlarda yapılır.
+
 ## Otomatik Testler
 
 Backend API uçlarının ve veritabanı izolasyonunun doğruluğunu test etmek için:
@@ -94,6 +109,7 @@ Detaylı istek/yanıt şemaları ve ER diyagramı için **[`docs/api.md`](docs/a
 | `POST` | `/api/auth/register` | Yeni kullanıcı ve işletme hesabı oluşturur |
 | `POST` | `/api/auth/login` | Kullanıcı oturumu açar |
 | `POST` | `/api/auth/logout` | Kullanıcı oturumunu kapatır |
+| `GET` | `/api/auth/me` | Oturumdaki kullanıcıyı ve işletme adını döner |
 | `GET` | `/api/transactions` | Oturum açmış işletmenin işlemlerini listeler |
 | `POST` | `/api/transactions` | Gelir veya gider kaydı ekler |
 | `PUT` | `/api/transactions/<id>` | İşlem kaydını günceller |
@@ -102,13 +118,14 @@ Detaylı istek/yanıt şemaları ve ER diyagramı için **[`docs/api.md`](docs/a
 | `POST` | `/api/customers` | Yeni müşteri ekler |
 | `PUT` | `/api/customers/<id>` | Müşteri bilgilerini günceller |
 | `DELETE` | `/api/customers/<id>` | Müşteri kaydını siler |
-| `GET` | `/api/invoices` | Faturaları durum, müşteri ve aya göre listeler |
+| `GET` | `/api/invoices` | Faturaları durum (`overdue` dahil), müşteri ve aya göre listeler |
 | `GET` | `/api/invoices/<id>` | Fatura detayını, kalemlerini ve tahsilatlarını döner |
-| `POST` | `/api/invoices` | Fatura ve satır kalemlerini oluşturur |
+| `POST` | `/api/invoices` | Fatura ve satır kalemlerini oluşturur (`vat_rate`: 0, 1, 10 veya 20) |
 | `PUT` | `/api/invoices/<id>` | Fatura ve kalemlerini günceller |
 | `POST` | `/api/invoices/<id>/cancel` | Faturayı iptal durumuna alır |
 | `DELETE` | `/api/invoices/<id>` | Tahsilatsız faturayı siler |
 | `POST` | `/api/invoices/<id>/payments` | Faturaya tahsilat ekler ve otomatik gelir kaydı oluşturur |
+| `DELETE` | `/api/invoices/<id>/payments/<payment_id>` | Tahsilatı, oluşturduğu gelir kaydını ve fatura durumunu geri alır |
 | `GET` | `/api/dashboard/summary` | Chart.js grafikleri ve özet kartları için analitik veri döner |
 | `GET` | `/api/reports/transactions/export` | İşlemleri Excel uyumlu CSV olarak indirir |
 | `GET` | `/api/reports/invoices/export` | Faturaları Excel uyumlu CSV olarak indirir |

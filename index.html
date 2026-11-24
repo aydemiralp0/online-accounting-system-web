@@ -12,7 +12,7 @@
  <aside class="sidebar" id="sidebar">
   <a class="brand" href="#dashboard"><span class="brand-mark">h.</span> hesap<span class="brand-dot">●</span></a>
   <p class="eyebrow">İŞLETME ÇALIŞMA ALANI</p>
-  <div class="business"><span class="avatar">A</span><div><strong>Atölye İşletmem</strong><small>Muhasebe paneli</small></div></div>
+  <div class="business"><span class="avatar" id="business-avatar" aria-hidden="true">·</span><div><strong id="business-name">Yükleniyor…</strong><small>Muhasebe paneli</small></div></div>
   <p class="eyebrow nav-label">YÖNETİM</p>
   <nav aria-label="Ana menü" id="main-nav">
    <a href="#dashboard" data-route="dashboard"><span aria-hidden="true">▦</span> Özet Paneli</a>
@@ -39,7 +39,7 @@
    </div>
 
    <section class="view-section" id="view-dashboard" data-view="dashboard">
-    <div class="dashboard-toolbar"><div class="period-selectors"><label>Ay<select id="dashboard-month"></select></label><label>Yıl<select id="dashboard-year"></select></label></div><div class="quick-actions"><button type="button" class="quick-action income-action" id="quick-income">＋ Gelir Ekle</button><button type="button" class="quick-action expense-action" id="quick-expense">＋ Gider Ekle</button><button type="button" class="quick-action invoice-action" id="quick-invoice">＋ Fatura Oluştur</button></div></div>
+    <div class="dashboard-toolbar"><div class="period-selectors"><label>Ay<select id="dashboard-month"></select></label><label>Yıl<select id="dashboard-year"></select></label></div><div class="quick-actions"><button type="button" class="quick-action income-action" id="quick-income">＋ Gelir Ekle</button><button type="button" class="quick-action expense-action" id="quick-expense">＋ Gider Ekle</button><button type="button" class="quick-action invoice-action" id="quick-invoice">＋ Fatura Oluştur</button><button type="button" class="quick-action pdf-action" id="dashboard-pdf-button" title="Seçili ay ve yıl için özet raporunu PDF olarak indir">⤓ PDF indir</button></div></div>
     <div id="dashboard-error" class="dashboard-feedback" hidden></div>
     <section class="stats dashboard-stats" aria-label="Seçili ayın mali özeti">
      <article><span class="stat-label">Toplam gelir <span class="stat-icon income">↗</span></span><strong id="dashboard-income">₺0,00</strong><small id="dashboard-income-caption">Seçili ayda tahsil edilen</small></article>

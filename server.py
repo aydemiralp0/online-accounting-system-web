@@ -15,6 +15,8 @@ import time
 
 from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
 
+from database.init_db import migrate_schema
+
 try:
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas
@@ -26,12 +28,84 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "database" / "hesap.db"
+SECRET_KEY_FILE = ROOT / "database" / ".secret_key"
+SECRET_KEY_PLACEHOLDER = "buraya-guclu-ve-rastgele-bir-anahtar-girin"
+
+
+def load_dotenv(path=None):
+    """Load KEY=VALUE lines from .env into os.environ (existing variables win)."""
+    path = ROOT / ".env" if path is None else path
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+def load_secret_key(environ=None, key_file=None):
+    """Return the session signing key without ever shipping a known default.
+
+    1. HESAP_SECRET_KEY (env or .env) wins; the .env.example placeholder is ignored.
+    2. With HESAP_HTTPS=1 (production) the variable is mandatory.
+    3. Otherwise a random key is generated once and kept in database/.secret_key,
+       so local sessions survive restarts. If that file cannot be written the key
+       stays in memory only.
+    """
+    environ = os.environ if environ is None else environ
+    key_file = SECRET_KEY_FILE if key_file is None else key_file
+    configured = environ.get("HESAP_SECRET_KEY", "").strip()
+    if configured and configured != SECRET_KEY_PLACEHOLDER:
+        return configured
+    if environ.get("HESAP_HTTPS", "0") == "1":
+        raise RuntimeError(
+            "HESAP_HTTPS=1 iken HESAP_SECRET_KEY ortam değişkeni zorunludur. "
+            "Örnek: python -c \"import secrets; print(secrets.token_hex(32))\""
+        )
+    try:
+        stored = key_file.read_text(encoding="utf-8").strip()
+        if len(stored) >= 32:
+            return stored
+    except OSError:
+        pass
+    generated = secrets.token_hex(32)
+    try:
+        key_file.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(generated)
+    except OSError:
+        pass
+    return generated
+
+
+load_dotenv()
 app = Flask(__name__, static_folder=None)
-app.secret_key = os.environ.get("HESAP_SECRET_KEY", "local-development-key-change-before-deployment")
+app.secret_key = load_secret_key()
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("HESAP_HTTPS", "0") == "1",
+)
+
+ALLOWED_VAT_RATES = (0, 1, 10, 20)
+MAX_INVOICE_SUBTOTAL_CENTS = 9_999_999_999_999
+LOCKED_TRANSACTION_MESSAGE = (
+    "Bu gelir kaydı bir fatura tahsilatından oluşturuldu. "
+    "Değiştirmek veya silmek için ilgili faturanın tahsilat geçmişini kullanın."
+)
+
+# Fatura tutarları tek yerden hesaplanır: ara toplam + KDV (yarım yukarı yuvarlama, tam sayı kuruş).
+_SUBTOTAL_SQL = "COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0)"
+INVOICE_AMOUNTS_SQL = (
+    f"i.vat_rate AS vat_rate, {_SUBTOTAL_SQL} AS subtotal_cents, "
+    f"{_SUBTOTAL_SQL} + ({_SUBTOTAL_SQL} * i.vat_rate + 50) / 100 AS total_cents"
 )
 
 AUTH_RATE_LIMIT_MAX_ATTEMPTS = 10
@@ -119,11 +193,14 @@ def db():
 
 
 def as_record(row):
-    return {
+    record = {
         "id": row["id"], "type": row["type"], "cents": row["amount_cents"],
         "date": row["transaction_date"], "category": row["category"],
         "description": row["description"],
     }
+    if "invoice_id" in row.keys() and row["invoice_id"] is not None:
+        record["invoice_id"] = row["invoice_id"]  # bu kayıt bir fatura tahsilatından doğdu
+    return record
 
 
 def as_customer(row):
@@ -164,6 +241,8 @@ def validate_customer(payload):
 def as_invoice_summary(row):
     total_cents = row["total_cents"] or 0
     paid_cents = row["paid_cents"] or 0
+    subtotal_cents = row["subtotal_cents"] if "subtotal_cents" in row.keys() else total_cents
+    vat_rate = row["vat_rate"] if "vat_rate" in row.keys() else 0
     remaining_cents = max(0, total_cents - paid_cents)
     today_str = date.today().isoformat()
     is_overdue = (row["due_date"] < today_str) and (row["status"] in ("unpaid", "partially_paid"))
@@ -176,6 +255,9 @@ def as_invoice_summary(row):
         "issue_date": row["issue_date"],
         "due_date": row["due_date"],
         "status": row["status"],
+        "subtotal_cents": subtotal_cents,
+        "vat_rate": vat_rate,
+        "vat_cents": total_cents - subtotal_cents,
         "total_cents": total_cents,
         "paid_cents": paid_cents,
         "remaining_cents": remaining_cents,
@@ -217,6 +299,7 @@ def validate_invoice(payload):
     issue_date = payload.get("issue_date")
     due_date = payload.get("due_date")
     items = payload.get("items")
+    vat_rate = payload.get("vat_rate", 0)
 
     if type(customer_id) is not int or customer_id <= 0:
         raise ValueError("Geçerli bir müşteri seçilmelidir.")
@@ -237,6 +320,9 @@ def validate_invoice(payload):
 
     if issue_date > due_date:
         raise ValueError("Vade tarihi düzenleme tarihinden önce olamaz.")
+
+    if type(vat_rate) is not int or vat_rate not in ALLOWED_VAT_RATES:
+        raise ValueError("KDV oranı %0, %1, %10 veya %20 olmalıdır.")
 
     if not isinstance(items, list) or len(items) == 0:
         raise ValueError("Faturada en az 1 kalem bulunmalıdır.")
@@ -262,7 +348,10 @@ def validate_invoice(payload):
             "unit_amount_cents": unit_cents,
         })
 
-    return customer_id, invoice_number.strip(), issue_date, due_date, cleaned_items
+    if sum(it["quantity"] * it["unit_amount_cents"] for it in cleaned_items) > MAX_INVOICE_SUBTOTAL_CENTS:
+        raise ValueError("Fatura ara toplamı izin verilen üst sınırı aşıyor.")
+
+    return customer_id, invoice_number.strip(), issue_date, due_date, cleaned_items, vat_rate
 
 
 def validate(payload):
@@ -370,6 +459,17 @@ def logout():
     return jsonify(ok=True)
 
 
+@app.get("/api/auth/me")
+@login_required
+def current_user():
+    """Signed-in user and the name of their own business (shown in the sidebar)."""
+    with db() as connection:
+        row = connection.execute(
+            "SELECT name FROM businesses WHERE id = ?", (session["business_id"],)
+        ).fetchone()
+    return jsonify(username=session.get("username", ""), business_name=row["name"] if row else "İşletmem")
+
+
 @app.get("/styles.css")
 def styles():
     return send_from_directory(ROOT, "styles.css")
@@ -380,14 +480,23 @@ def script():
     return send_from_directory(ROOT, "app.js")
 
 
+def is_invoice_payment_transaction(connection, transaction_id, business_id):
+    """True when the income record was generated by an invoice payment."""
+    return connection.execute(
+        "SELECT 1 FROM invoice_payments WHERE transaction_id = ? AND business_id = ? LIMIT 1",
+        (transaction_id, business_id),
+    ).fetchone() is not None
+
+
 @app.get("/api/transactions")
 @login_required
 def list_transactions():
     with db() as connection:
         rows = connection.execute("""
             SELECT t.id, t.type, t.amount_cents, t.transaction_date,
-                   t.description, c.name AS category
+                   t.description, c.name AS category, ip.invoice_id AS invoice_id
             FROM transactions t JOIN categories c ON c.id=t.category_id
+            LEFT JOIN invoice_payments ip ON ip.transaction_id = t.id
             WHERE t.business_id=? ORDER BY t.transaction_date DESC, t.id DESC
         """, (session["business_id"],)).fetchall()
     return jsonify([as_record(row) for row in rows])
@@ -423,6 +532,8 @@ def update_transaction(transaction_id):
         kind, cents, tx_date, category, description = validate(request.get_json(silent=True))
         with db() as connection:
             business_id = session["business_id"]
+            if is_invoice_payment_transaction(connection, transaction_id, business_id):
+                return jsonify(error=LOCKED_TRANSACTION_MESSAGE), 409
             cat_id = category_id(connection, business_id, kind, category)
             cursor = connection.execute("""
                 UPDATE transactions SET category_id=?, type=?, amount_cents=?, transaction_date=?,
@@ -445,6 +556,8 @@ def update_transaction(transaction_id):
 @login_required
 def delete_transaction(transaction_id):
     with db() as connection:
+        if is_invoice_payment_transaction(connection, transaction_id, session["business_id"]):
+            return jsonify(error=LOCKED_TRANSACTION_MESSAGE), 409
         cursor = connection.execute(
             "DELETE FROM transactions WHERE id=? AND business_id=?", (transaction_id, session["business_id"])
         )
@@ -593,18 +706,24 @@ def list_invoices():
     query = request.args.get("q", "").strip()
     business_id = session["business_id"]
 
-    sql = """
+    sql = f"""
         SELECT 
             i.id, i.customer_id, c.name AS customer_name, c.email AS customer_email,
             i.invoice_number, i.issue_date, i.due_date, i.status, i.created_at,
-            COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+            {INVOICE_AMOUNTS_SQL},
             COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
         FROM invoices i
         JOIN customers c ON c.id = i.customer_id
         WHERE i.business_id = ?
     """
     params = [business_id]
-    if status:
+    if status and status not in ("unpaid", "partially_paid", "paid", "cancelled", "overdue"):
+        return jsonify(error="Geçersiz durum filtresi."), 400
+    if status == "overdue":
+        # Gecikmiş = ödenmemiş/kısmi ödenmiş ve vadesi geçmiş (arayüzdeki is_overdue ile aynı kural)
+        sql += " AND i.status IN ('unpaid', 'partially_paid') AND i.due_date < ?"
+        params.append(date.today().isoformat())
+    elif status:
         sql += " AND i.status = ?"
         params.append(status)
     if customer_id:
@@ -629,11 +748,11 @@ def list_invoices():
 def get_invoice(invoice_id):
     business_id = session["business_id"]
     with db() as connection:
-        row = connection.execute("""
+        row = connection.execute(f"""
             SELECT 
                 i.id, i.customer_id, c.name AS customer_name, c.email AS customer_email,
                 i.invoice_number, i.issue_date, i.due_date, i.status, i.created_at,
-                COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                {INVOICE_AMOUNTS_SQL},
                 COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
             FROM invoices i
             JOIN customers c ON c.id = i.customer_id
@@ -660,7 +779,7 @@ def get_invoice(invoice_id):
 @login_required
 def create_invoice():
     try:
-        customer_id, inv_num, issue_date, due_date, items = validate_invoice(request.get_json(silent=True))
+        customer_id, inv_num, issue_date, due_date, items, vat_rate = validate_invoice(request.get_json(silent=True))
         business_id = session["business_id"]
         with db() as connection:
             # 1. Müşteri bu işletmeye mi ait?
@@ -679,9 +798,9 @@ def create_invoice():
 
             # 3. Fatura ve kalemlerini transaction içinde kaydet
             cursor = connection.execute("""
-                INSERT INTO invoices (business_id, customer_id, invoice_number, issue_date, due_date, status)
-                VALUES (?, ?, ?, ?, ?, 'unpaid')
-            """, (business_id, customer_id, inv_num, issue_date, due_date))
+                INSERT INTO invoices (business_id, customer_id, invoice_number, issue_date, due_date, status, vat_rate)
+                VALUES (?, ?, ?, ?, ?, 'unpaid', ?)
+            """, (business_id, customer_id, inv_num, issue_date, due_date, vat_rate))
             invoice_id = cursor.lastrowid
 
             connection.executemany("""
@@ -689,11 +808,11 @@ def create_invoice():
                 VALUES (?, ?, ?, ?)
             """, [(invoice_id, it["description"], it["quantity"], it["unit_amount_cents"]) for it in items])
 
-            row = connection.execute("""
+            row = connection.execute(f"""
                 SELECT 
                     i.id, i.customer_id, c.name AS customer_name, c.email AS customer_email,
                     i.invoice_number, i.issue_date, i.due_date, i.status, i.created_at,
-                    COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                    {INVOICE_AMOUNTS_SQL},
                     0 AS paid_cents
                 FROM invoices i
                 JOIN customers c ON c.id = i.customer_id
@@ -714,7 +833,7 @@ def create_invoice():
 @login_required
 def update_invoice(invoice_id):
     try:
-        customer_id, inv_num, issue_date, due_date, items = validate_invoice(request.get_json(silent=True))
+        customer_id, inv_num, issue_date, due_date, items, vat_rate = validate_invoice(request.get_json(silent=True))
         business_id = session["business_id"]
         with db() as connection:
             invoice = connection.execute("""
@@ -749,9 +868,9 @@ def update_invoice(invoice_id):
             # Güncelle
             connection.execute("""
                 UPDATE invoices 
-                SET customer_id = ?, invoice_number = ?, issue_date = ?, due_date = ?
+                SET customer_id = ?, invoice_number = ?, issue_date = ?, due_date = ?, vat_rate = ?
                 WHERE id = ? AND business_id = ?
-            """, (customer_id, inv_num, issue_date, due_date, invoice_id, business_id))
+            """, (customer_id, inv_num, issue_date, due_date, vat_rate, invoice_id, business_id))
 
             # Kalemleri güncelle
             connection.execute("DELETE FROM invoice_items WHERE invoice_id = ?", (invoice_id,))
@@ -760,11 +879,11 @@ def update_invoice(invoice_id):
                 VALUES (?, ?, ?, ?)
             """, [(invoice_id, it["description"], it["quantity"], it["unit_amount_cents"]) for it in items])
 
-            row = connection.execute("""
+            row = connection.execute(f"""
                 SELECT 
                     i.id, i.customer_id, c.name AS customer_name, c.email AS customer_email,
                     i.invoice_number, i.issue_date, i.due_date, i.status, i.created_at,
-                    COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                    {INVOICE_AMOUNTS_SQL},
                     0 AS paid_cents
                 FROM invoices i
                 JOIN customers c ON c.id = i.customer_id
@@ -843,9 +962,9 @@ def create_invoice_payment(invoice_id):
 
     business_id = session["business_id"]
     with db() as connection:
-        inv = connection.execute("""
+        inv = connection.execute(f"""
             SELECT i.id, i.customer_id, i.invoice_number, i.status, c.name AS customer_name,
-                   COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                   {INVOICE_AMOUNTS_SQL},
                    COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
             FROM invoices i
             JOIN customers c ON c.id = i.customer_id
@@ -902,6 +1021,48 @@ def create_invoice_payment(invoice_id):
     }), 201
 
 
+@app.delete("/api/invoices/<int:invoice_id>/payments/<int:payment_id>")
+@login_required
+def delete_invoice_payment(invoice_id, payment_id):
+    """Undo a payment: removes it, the income record it created, and fixes the invoice status."""
+    business_id = session["business_id"]
+    with db() as connection:
+        payment = connection.execute("""
+            SELECT id, transaction_id FROM invoice_payments
+            WHERE id = ? AND invoice_id = ? AND business_id = ?
+        """, (payment_id, invoice_id, business_id)).fetchone()
+        if payment is None:
+            return jsonify(error="Tahsilat kaydı bulunamadı."), 404
+
+        connection.execute("DELETE FROM invoice_payments WHERE id = ?", (payment_id,))
+        if payment["transaction_id"] is not None:
+            connection.execute(
+                "DELETE FROM transactions WHERE id = ? AND business_id = ?",
+                (payment["transaction_id"], business_id),
+            )
+
+        inv = connection.execute(f"""
+            SELECT i.status, {INVOICE_AMOUNTS_SQL},
+                   COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
+            FROM invoices i WHERE i.id = ? AND i.business_id = ?
+        """, (invoice_id, business_id)).fetchone()
+        if inv["status"] == "cancelled":
+            new_status = "cancelled"
+        elif inv["paid_cents"] >= inv["total_cents"] and inv["total_cents"] > 0:
+            new_status = "paid"
+        elif inv["paid_cents"] > 0:
+            new_status = "partially_paid"
+        else:
+            new_status = "unpaid"
+        connection.execute("UPDATE invoices SET status = ? WHERE id = ?", (new_status, invoice_id))
+
+    return jsonify({
+        "invoice_id": invoice_id,
+        "invoice_status": new_status,
+        "message": "Tahsilat silindi; ilgili gelir kaydı da kaldırıldı.",
+    })
+
+
 # --- Özet Paneli ve Analitik (Dashboard & Charts) API Uçları ---
 
 MONTH_NAMES_TR = [
@@ -946,10 +1107,10 @@ def dashboard_summary():
         month_net = month_income - month_expense
 
         # 2. Bekleyen Tahsilatlar (Bugün itibarıyla tüm ödeme bekleyen faturaların toplam bakiyesi)
-        pending_rows = connection.execute("""
+        pending_rows = connection.execute(f"""
             SELECT 
                 i.id, i.due_date,
-                COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                {INVOICE_AMOUNTS_SQL},
                 COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
             FROM invoices i
             WHERE i.business_id = ? AND i.status IN ('unpaid', 'partially_paid')
@@ -1026,10 +1187,10 @@ def dashboard_summary():
         """, (business_id, f"{month_str}-%")).fetchall()
 
         # 6. Tahsilat Bekleyen İlk 5 Fatura (Vadesi geçenler ve vadesi en yakın olanlar)
-        pending_inv_rows = connection.execute("""
+        pending_inv_rows = connection.execute(f"""
             SELECT 
                 i.id, i.invoice_number, c.name AS customer_name, i.due_date, i.status,
-                COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                {INVOICE_AMOUNTS_SQL},
                 COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
             FROM invoices i
             JOIN customers c ON c.id = i.customer_id
@@ -1172,6 +1333,13 @@ def generate_invoice_pdf(business_name, invoice, items, payments):
     rem_tl = invoice["remaining_cents"] / 100
 
     c.setFont("Helvetica-Bold", 10)
+    if invoice.get("vat_rate"):
+        c.drawRightString(450, y, "ARA TOPLAM:")
+        c.drawRightString(width - 60, y, f"{invoice['subtotal_cents'] / 100:,.2f} TL")
+        y -= 15
+        c.drawRightString(450, y, f"KDV (%{invoice['vat_rate']}):")
+        c.drawRightString(width - 60, y, f"{invoice['vat_cents'] / 100:,.2f} TL")
+        y -= 15
     c.drawRightString(450, y, "GENEL TOPLAM:")
     c.drawRightString(width - 60, y, f"{total_tl:,.2f} TL")
     y -= 15
@@ -1196,83 +1364,213 @@ def generate_invoice_pdf(business_name, invoice, items, payments):
     return buf.getvalue()
 
 
-def generate_summary_pdf(business_name, year, month, cards, categories_breakdown):
+def fmt_tl(cents):
+    """Format kuruş as Turkish-style currency text, e.g. 1.234,50 TL."""
+    value = f"{abs(cents) / 100:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{'-' if cents < 0 else ''}{value} TL"
+
+
+def generate_summary_pdf(business_name, year, month, cards, categories_breakdown,
+                         monthly_series=None, recent_transactions=None, pending_invoices=None):
+    """Render the dashboard (cards, 12-month chart, tables, lists) as an A4 PDF."""
     if not HAVE_REPORTLAB:
         raise RuntimeError("PDF oluşturucu kütüphane (reportlab) yüklü değil.")
+    monthly_series = monthly_series or []
+    recent_transactions = recent_transactions or []
+    pending_invoices = pending_invoices or []
+
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     width, height = A4
-
     month_name = MONTH_NAMES_TR[month - 1] if 1 <= month <= 12 else str(month)
+    state = {"page": 1}
+    green, dark, soft = colors.HexColor("#24745b"), colors.HexColor("#1b3b2b"), colors.HexColor("#f4f7f5")
+    income_color, expense_color = colors.HexColor("#24745b"), colors.HexColor("#c0574b")
 
-    # Header
+    def footer():
+        c.setFont("Helvetica-Oblique", 8)
+        c.setFillColor(colors.HexColor("#777777"))
+        c.drawString(50, 40, "Hesap On Muhasebe Sistemi tarafindan otomatik olusturulmustur.")
+        c.drawRightString(width - 50, 40, f"Sayfa {state['page']}")
+
+    def ensure_space(y, needed):
+        """Start a new page when fewer than `needed` points remain above the footer."""
+        if y - needed >= 65:
+            return y
+        footer()
+        c.showPage()
+        state["page"] += 1
+        c.setFont("Helvetica", 8)
+        c.setFillColor(colors.HexColor("#777777"))
+        c.drawString(50, height - 40, tr_pdf_safe(f"{business_name} - Mali Durum Ozet Raporu - {month_name} {year}"))
+        return height - 70
+
+    def section_title(y, text):
+        c.setFont("Helvetica-Bold", 11)
+        c.setFillColor(dark)
+        c.drawString(50, y, text)
+        return y - 20
+
+    def table_header(y, columns):
+        c.setFillColor(soft)
+        c.rect(50, y - 5, width - 100, 18, fill=True, stroke=False)
+        c.setFillColor(dark)
+        c.setFont("Helvetica-Bold", 8.5)
+        for x, label, align in columns:
+            (c.drawRightString if align == "r" else c.drawString)(x, y, label)
+        c.setFillColor(colors.black)
+        return y - 18
+
+    # ---- Header ----
     c.setFont("Helvetica-Bold", 18)
+    c.setFillColor(colors.black)
     c.drawString(50, height - 60, tr_pdf_safe(business_name))
     c.setFont("Helvetica", 9)
     c.drawString(50, height - 75, "Mali Durum Ozet Raporu")
-
     c.setFont("Helvetica-Bold", 14)
     c.drawRightString(width - 50, height - 60, f"{tr_pdf_safe(month_name)} {year}")
-
+    c.setFont("Helvetica", 8)
+    c.drawRightString(width - 50, height - 75, f"Olusturulma: {date.today().strftime('%d.%m.%Y')}")
     c.setLineWidth(1)
-    c.setStrokeColor(colors.HexColor("#24745b"))
+    c.setStrokeColor(green)
     c.line(50, height - 85, width - 50, height - 85)
 
-    y = height - 120
-    inc_tl = cards["income_cents"] / 100
-    exp_tl = cards["expense_cents"] / 100
-    net_tl = cards["net_cents"] / 100
-    rec_tl = cards["pending_receivables_cents"] / 100
-
-    c.setFont("Helvetica-Bold", 11)
-    c.drawString(50, y, "DONEM MALI GOSTERGELERI:")
-    y -= 22
-
+    # ---- Key figures ----
+    y = section_title(height - 115, "DONEM MALI GOSTERGELERI")
     metrics = [
-        ("Toplam Tahsil Edilen Gelir", f"{inc_tl:,.2f} TL"),
-        ("Toplam Odenen Gider", f"{exp_tl:,.2f} TL"),
-        ("Donem Farki (Net Kar/Zarar)", f"{net_tl:,.2f} TL"),
-        ("Bekleyen Toplam Alacaklar (Faturalar)", f"{rec_tl:,.2f} TL"),
+        ("Toplam Tahsil Edilen Gelir", fmt_tl(cards["income_cents"])),
+        ("Toplam Odenen Gider", fmt_tl(cards["expense_cents"])),
+        ("Donem Farki (Net Kar/Zarar)", fmt_tl(cards["net_cents"])),
+        ("Bekleyen Toplam Alacaklar (Faturalar)", fmt_tl(cards["pending_receivables_cents"])),
     ]
-
+    if cards.get("overdue_receivables_cents"):
+        metrics.append(("  Bunun vadesi gecmis kismi", fmt_tl(cards["overdue_receivables_cents"])))
     for label, val in metrics:
         c.setFont("Helvetica", 9)
+        c.setFillColor(colors.black)
         c.drawString(60, y, tr_pdf_safe(label))
         c.setFont("Helvetica-Bold", 9)
         c.drawRightString(width - 60, y, val)
         y -= 16
 
-    y -= 15
-    c.setFont("Helvetica-Bold", 11)
-    c.drawString(50, y, "GIDERLERIN KATEGORI DAGILIMI:")
-    y -= 20
+    # ---- 12-month bar chart ----
+    y = ensure_space(y - 14, 190)
+    y = section_title(y, f"AYLIK GELIR / GIDER ({year})")
+    if monthly_series and any(m["income_cents"] or m["expense_cents"] for m in monthly_series):
+        chart_h, chart_w, base_y = 105, width - 120, y - 118
+        left = 75
+        max_val = max(max(m["income_cents"], m["expense_cents"]) for m in monthly_series) or 1
+        c.setStrokeColor(colors.HexColor("#cccccc"))
+        c.setLineWidth(0.5)
+        c.line(left, base_y, left + chart_w, base_y)
+        c.setFont("Helvetica", 7)
+        c.setFillColor(colors.HexColor("#777777"))
+        c.drawRightString(left - 5, base_y + chart_h - 3, fmt_tl(max_val).replace(" TL", ""))
+        c.drawRightString(left - 5, base_y - 3, "0")
+        group = chart_w / len(monthly_series)
+        bar_w = min(12, group * 0.32)
+        for i, m in enumerate(monthly_series):
+            cx = left + group * (i + 0.5)
+            for offset, key, col in ((-bar_w - 1, "income_cents", income_color), (1, "expense_cents", expense_color)):
+                h = m[key] / max_val * chart_h
+                if m[key] > 0:
+                    c.setFillColor(col)
+                    c.rect(cx + offset, base_y, bar_w, max(h, 0.8), fill=True, stroke=False)
+            c.setFillColor(colors.HexColor("#555555"))
+            c.drawCentredString(cx, base_y - 11, tr_pdf_safe(m["month_name"])[:3])
+        c.setFillColor(income_color)
+        c.rect(width - 150, y + 2, 8, 8, fill=True, stroke=False)
+        c.setFillColor(expense_color)
+        c.rect(width - 95, y + 2, 8, 8, fill=True, stroke=False)
+        c.setFillColor(colors.black)
+        c.setFont("Helvetica", 8)
+        c.drawString(width - 139, y + 3, "Gelir")
+        c.drawString(width - 84, y + 3, "Gider")
+        y = base_y - 36
+    else:
+        c.setFont("Helvetica", 9)
+        c.setFillColor(colors.black)
+        c.drawString(60, y, f"{year} yili icin kayitli gelir veya gider bulunmamaktadir.")
+        y -= 24
 
-    c.setFillColor(colors.HexColor("#f4f7f5"))
-    c.rect(50, y - 5, width - 100, 20, fill=True, stroke=False)
-    c.setFillColor(colors.HexColor("#1b3b2b"))
-    c.setFont("Helvetica-Bold", 9)
-    c.drawString(60, y, "KATEGORI")
-    c.drawRightString(380, y, "TUTAR")
-    c.drawRightString(width - 60, y, "ORAN")
+    # ---- Monthly table ----
+    if monthly_series:
+        y = ensure_space(y, 18 + 14 * (len(monthly_series) + 1))
+        y = section_title(y, f"AYLIK OZET TABLOSU ({year})")
+        y = table_header(y, [(60, "AY", "l"), (260, "GELIR", "r"), (370, "GIDER", "r"), (width - 60, "NET", "r")])
+        c.setFont("Helvetica", 8.5)
+        for m in monthly_series:
+            selected = m["month"] == f"{month:02d}"
+            c.setFont("Helvetica-Bold" if selected else "Helvetica", 8.5)
+            c.setFillColor(colors.black)
+            c.drawString(60, y, tr_pdf_safe(m["month_name"]))
+            c.drawRightString(260, y, fmt_tl(m["income_cents"]))
+            c.drawRightString(370, y, fmt_tl(m["expense_cents"]))
+            c.setFillColor(expense_color if m["net_cents"] < 0 else colors.black)
+            c.drawRightString(width - 60, y, fmt_tl(m["net_cents"]))
+            y -= 14
+        y -= 10
 
-    c.setFont("Helvetica", 9)
-    c.setFillColor(colors.black)
-    y -= 20
+    # ---- Expense breakdown ----
+    y = ensure_space(y, 60 + 14 * max(len(categories_breakdown), 1))
+    y = section_title(y, f"GIDERLERIN KATEGORI DAGILIMI ({tr_pdf_safe(month_name)} {year})")
+    y = table_header(y, [(60, "KATEGORI", "l"), (380, "TUTAR", "r"), (width - 60, "ORAN", "r")])
+    c.setFont("Helvetica", 8.5)
     if not categories_breakdown:
         c.drawString(60, y, "Bu donemde kayitli gider bulunmamaktadir.")
-        y -= 20
+        y -= 14
     else:
         for cat in categories_breakdown:
-            c_tl = cat["cents"] / 100
             c.drawString(60, y, tr_pdf_safe(cat["category"]))
-            c.drawRightString(380, y, f"{c_tl:,.2f} TL")
+            c.drawRightString(380, y, fmt_tl(cat["cents"]))
             c.drawRightString(width - 60, y, f"%{cat['percentage']:.1f}")
-            y -= 16
+            y -= 14
+    y -= 10
 
-    c.setFont("Helvetica-Oblique", 8)
-    c.setFillColor(colors.HexColor("#777777"))
-    c.drawString(50, 40, "Hesap On Muhasebe Sistemi tarafindan otomatik olusturulmustur.")
+    # ---- Recent transactions ----
+    y = ensure_space(y, 60 + 14 * max(len(recent_transactions), 1))
+    y = section_title(y, f"SON ISLEMLER ({tr_pdf_safe(month_name)} {year})")
+    y = table_header(y, [(60, "TARIH", "l"), (125, "ACIKLAMA", "l"), (355, "KATEGORI", "l"), (width - 60, "TUTAR", "r")])
+    c.setFont("Helvetica", 8.5)
+    if not recent_transactions:
+        c.drawString(60, y, "Bu ay icin islem kaydi bulunmamaktadir.")
+        y -= 14
+    else:
+        for tx in recent_transactions:
+            y_m_d = tx["date"].split("-")
+            c.setFillColor(colors.black)
+            c.drawString(60, y, f"{y_m_d[2]}.{y_m_d[1]}.{y_m_d[0]}")
+            c.drawString(125, y, tr_pdf_safe(tx["description"])[:42])
+            c.drawString(355, y, tr_pdf_safe(tx["category"])[:22])
+            sign = "+" if tx["type"] == "income" else "-"
+            c.setFillColor(income_color if tx["type"] == "income" else expense_color)
+            c.drawRightString(width - 60, y, f"{sign}{fmt_tl(tx['cents'])}")
+            y -= 14
+    y -= 10
 
+    # ---- Pending invoices ----
+    y = ensure_space(y, 60 + 14 * max(len(pending_invoices), 1))
+    y = section_title(y, "TAHSILAT BEKLEYEN FATURALAR")
+    y = table_header(y, [(60, "MUSTERI", "l"), (240, "FATURA NO", "l"), (345, "VADE", "l"), (width - 60, "KALAN", "r")])
+    c.setFont("Helvetica", 8.5)
+    if not pending_invoices:
+        c.setFillColor(colors.black)
+        c.drawString(60, y, "Tahsilat bekleyen fatura bulunmamaktadir.")
+        y -= 14
+    else:
+        for inv in pending_invoices:
+            y_m_d = inv["due_date"].split("-")
+            c.setFillColor(colors.black)
+            c.drawString(60, y, tr_pdf_safe(inv["customer_name"])[:32])
+            c.drawString(240, y, tr_pdf_safe(inv["invoice_number"])[:20])
+            due_text = f"{y_m_d[2]}.{y_m_d[1]}.{y_m_d[0]}" + (" (GECIKMIS)" if inv["is_overdue"] else "")
+            c.setFillColor(expense_color if inv["is_overdue"] else colors.black)
+            c.drawString(345, y, due_text)
+            c.setFillColor(colors.black)
+            c.drawRightString(width - 60, y, fmt_tl(inv["remaining_cents"]))
+            y -= 14
+
+    footer()
     c.showPage()
     c.save()
     buf.seek(0)
@@ -1331,10 +1629,10 @@ def export_transactions_csv():
 @login_required
 def export_invoices_csv():
     business_id = session["business_id"]
-    sql = """
+    sql = f"""
         SELECT 
             i.invoice_number, c.name AS customer_name, i.issue_date, i.due_date, i.status,
-            COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+            {INVOICE_AMOUNTS_SQL},
             COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
         FROM invoices i
         JOIN customers c ON c.id = i.customer_id
@@ -1394,11 +1692,11 @@ def export_invoice_pdf(invoice_id):
         biz = connection.execute("SELECT name FROM businesses WHERE id = ?", (business_id,)).fetchone()
         biz_name = biz["name"] if biz else "İşletmem"
 
-        row = connection.execute("""
+        row = connection.execute(f"""
             SELECT 
                 i.id, i.customer_id, c.name AS customer_name, c.email AS customer_email,
                 i.invoice_number, i.issue_date, i.due_date, i.status, i.created_at,
-                COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                {INVOICE_AMOUNTS_SQL},
                 COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
             FROM invoices i
             JOIN customers c ON c.id = i.customer_id
@@ -1464,10 +1762,10 @@ def export_summary_pdf():
             elif r["type"] == "expense":
                 m_exp = r["total"]
 
-        pending_rows = connection.execute("""
+        pending_rows = connection.execute(f"""
             SELECT 
-                i.id,
-                COALESCE((SELECT SUM(quantity * unit_amount_cents) FROM invoice_items WHERE invoice_id = i.id), 0) AS total_cents,
+                i.id, i.due_date,
+                {INVOICE_AMOUNTS_SQL},
                 COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
             FROM invoices i
             WHERE i.business_id = ? AND i.status IN ('unpaid', 'partially_paid')
@@ -1493,14 +1791,66 @@ def export_summary_pdf():
                 "percentage": pct,
             })
 
+        today_iso = today.isoformat()
+        overdue_tot = sum(
+            max(0, p["total_cents"] - p["paid_cents"]) for p in pending_rows if p["due_date"] < today_iso
+        )
+
+        monthly_series = [
+            {"month": f"{i:02d}", "month_name": MONTH_NAMES_TR[i - 1],
+             "income_cents": 0, "expense_cents": 0, "net_cents": 0}
+            for i in range(1, 13)
+        ]
+        for yr in connection.execute("""
+            SELECT CAST(strftime('%m', transaction_date) AS INTEGER) AS m, type, SUM(amount_cents) AS total
+            FROM transactions
+            WHERE business_id = ? AND transaction_date LIKE ?
+            GROUP BY m, type
+        """, (business_id, f"{year}-%")).fetchall():
+            if 1 <= yr["m"] <= 12:
+                key = "income_cents" if yr["type"] == "income" else "expense_cents"
+                monthly_series[yr["m"] - 1][key] = yr["total"]
+        for item in monthly_series:
+            item["net_cents"] = item["income_cents"] - item["expense_cents"]
+
+        recent_rows = connection.execute("""
+            SELECT t.id, t.type, t.amount_cents, t.transaction_date, t.description, c.name AS category
+            FROM transactions t JOIN categories c ON c.id = t.category_id
+            WHERE t.business_id = ? AND t.transaction_date LIKE ?
+            ORDER BY t.transaction_date DESC, t.id DESC LIMIT 5
+        """, (business_id, f"{month_str}-%")).fetchall()
+        recent_transactions = [as_record(r) for r in recent_rows]
+
+        pending_invoice_rows = connection.execute(f"""
+            SELECT i.invoice_number, c.name AS customer_name, i.due_date,
+                   {INVOICE_AMOUNTS_SQL},
+                   COALESCE((SELECT SUM(amount_cents) FROM invoice_payments WHERE invoice_id = i.id), 0) AS paid_cents
+            FROM invoices i JOIN customers c ON c.id = i.customer_id
+            WHERE i.business_id = ? AND i.status IN ('unpaid', 'partially_paid')
+            ORDER BY i.due_date ASC, i.id ASC LIMIT 5
+        """, (business_id,)).fetchall()
+        pending_invoices = [{
+            "invoice_number": r["invoice_number"],
+            "customer_name": r["customer_name"],
+            "due_date": r["due_date"],
+            "remaining_cents": max(0, r["total_cents"] - r["paid_cents"]),
+            "is_overdue": r["due_date"] < today_iso,
+        } for r in pending_invoice_rows]
+
     cards = {
         "income_cents": m_inc,
         "expense_cents": m_exp,
         "net_cents": m_inc - m_exp,
         "pending_receivables_cents": pending_tot,
+        "overdue_receivables_cents": overdue_tot,
     }
 
-    pdf_bytes = generate_summary_pdf(biz_name, year, month, cards, categories_breakdown)
+    pdf_bytes = generate_summary_pdf(
+        biz_name, year, month, cards, categories_breakdown,
+        monthly_series=monthly_series,
+        recent_transactions=recent_transactions,
+        pending_invoices=pending_invoices,
+    )
     filename = f"mali_ozet_{year}_{month:02d}.pdf"
 
     return Response(
@@ -1510,5 +1860,21 @@ def export_summary_pdf():
     )
 
 
+def ensure_database_schema():
+    """Upgrade an existing database file in place (no-op for new/up-to-date ones)."""
+    if not DB_PATH.exists():
+        return
+    connection = sqlite3.connect(DB_PATH)
+    try:
+        migrate_schema(connection)
+        connection.commit()
+    finally:
+        connection.close()
+
+
+ensure_database_schema()
+
+
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5500, debug=True)
+    # Üretimde (HESAP_HTTPS=1) Werkzeug hata ayıklayıcısı kapalı olmalıdır.
+    app.run(host="127.0.0.1", port=5500, debug=os.environ.get("HESAP_HTTPS", "0") != "1")

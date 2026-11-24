@@ -10,7 +10,7 @@ ROOT_DIR = HERE.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from database.init_db import DB_PATH, SCHEMA_PATH, hash_password
+from database.init_db import DB_PATH, SCHEMA_PATH, hash_password, migrate_schema
 
 
 STARTER_CATEGORIES = [
@@ -30,6 +30,7 @@ def ensure_base_setup(connection: sqlite3.Connection) -> int:
     """Ensure schema, default business, demo user, and categories exist."""
     connection.execute("PRAGMA foreign_keys = ON")
     connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    migrate_schema(connection)
     connection.execute(
         "INSERT INTO businesses (name) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM businesses)",
         ("Atölye İşletmem",),

@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS invoices (
     due_date TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'unpaid'
         CHECK (status IN ('unpaid', 'partially_paid', 'paid', 'cancelled')),
+    vat_rate INTEGER NOT NULL DEFAULT 0 CHECK (vat_rate IN (0, 1, 10, 20)),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (customer_id, business_id)
         REFERENCES customers(id, business_id),
