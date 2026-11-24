@@ -143,6 +143,35 @@ class ReportsExportApiTestCase(unittest.TestCase):
         self.assertIn("mali_ozet_2026_11.pdf", res.headers.get("Content-Disposition", ""))
         self.assertTrue(res.data.startswith(b"%PDF-"))
 
+    def test_export_summary_pdf_with_invoices_and_all_sections(self):
+        """Faturalı/gecikmiş verilerle özet PDF'i hatasız üretilmeli (regresyon)."""
+        self.login()
+        cust = self.client.post("/api/customers", json={"name": "Ege Tasarım Stüdyosu"}).get_json()
+        self.client.post("/api/invoices", json={
+            "customer_id": cust["id"], "invoice_number": "FTR-OZET-1",
+            "issue_date": "2026-01-05", "due_date": "2026-01-20",
+            "items": [{"description": "Tasarım", "quantity": 2, "unit_amount_cents": 150000}],
+        })
+        self.client.post("/api/transactions", json={
+            "type": "expense", "cents": 250000, "date": "2026-11-05",
+            "category": "Kira", "description": "Ofis kirası"
+        })
+        for month in (1, 11):
+            res = self.client.get(f"/api/reports/summary/pdf?year=2026&month={month}")
+            self.assertEqual(res.status_code, 200)
+            self.assertTrue(res.data.startswith(b"%PDF-"))
+
+    def test_export_summary_pdf_empty_period_and_bad_params(self):
+        self.login()
+        self.assertEqual(self.client.get("/api/reports/summary/pdf?year=2024&month=2").status_code, 200)
+        self.assertEqual(self.client.get("/api/reports/summary/pdf?year=1800&month=2").status_code, 400)
+        self.assertEqual(self.client.get("/api/reports/summary/pdf?year=2026&month=13").status_code, 400)
+
+    def test_fmt_tl_turkish_format(self):
+        self.assertEqual(server.fmt_tl(123456789), "1.234.567,89 TL")
+        self.assertEqual(server.fmt_tl(-5000), "-50,00 TL")
+        self.assertEqual(server.fmt_tl(0), "0,00 TL")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,6 +67,7 @@ erDiagram
         TEXT issue_date "YYYY-MM-DD"
         TEXT due_date "YYYY-MM-DD"
         TEXT status "unpaid | partially_paid | paid | cancelled"
+        INTEGER vat_rate "0 | 1 | 10 | 20 (KDV yüzdesi)"
     }
     invoice_items {
         INTEGER id PK
@@ -127,6 +128,10 @@ Mevcut kullanıcı ile oturum açar.
 Aktif oturumu sonlandırır.
 - **Başarılı Yanıt (`200 OK`):** `{"ok": true}`
 
+### `GET /api/auth/me`
+Oturumdaki kullanıcıyı ve **kendi işletmesinin adını** döner (kenar çubuğunda gösterilir). Oturum yoksa `401`.
+- **Başarılı Yanıt (`200 OK`):** `{"username": "user", "business_name": "Atölye İşletmem"}`
+
 ---
 
 ## 4. Gelir ve Gider İşlemleri (`Transactions`)
@@ -146,6 +151,7 @@ Giriş yapan işletmenin tüm gelir ve gider kayıtlarını tarih sırasıyla (e
     }
   ]
   ```
+Bir fatura tahsilatından otomatik oluşan gelir kayıtlarında ayrıca `"invoice_id": 7` alanı bulunur (kayıt **kilitlidir**, aşağıya bakın).
 
 ### `POST /api/transactions`
 Yeni gelir veya gider ekler.
@@ -163,9 +169,11 @@ Yeni gelir veya gider ekler.
 
 ### `PUT /api/transactions/<id>`
 Belirtilen işlemi günceller. Gövde şeması `POST` ile aynıdır.
+Bir fatura tahsilatından oluşan gelir kaydı için `409 Conflict` döner: bu kayıt doğrudan değiştirilemez; tutarlılık için ilgili faturanın tahsilat geçmişi kullanılmalıdır.
 
 ### `DELETE /api/transactions/<id>`
 İşlemi siler. Başarılı olduğunda `204 No Content` döner.
+Fatura tahsilatından oluşan gelir kayıtları için `409 Conflict` döner; tahsilatı geri almak için `DELETE /api/invoices/<id>/payments/<payment_id>` kullanın.
 
 ---
 
@@ -217,7 +225,7 @@ Müşteriyi siler (`204 No Content`).
 ### `GET /api/invoices`
 Faturaları özet tutarlarıyla birlikte listeler.
 - **Sorgu Parametreleri (İsteğe Bağlı):**
-  - `?status=unpaid` (`unpaid`, `partially_paid`, `paid`, `cancelled`)
+  - `?status=unpaid` (`unpaid`, `partially_paid`, `paid`, `cancelled` veya `overdue`). `overdue` = ödenmemiş/kısmi ödenmiş ve vadesi geçmiş faturalar. Bilinmeyen değerde `400` döner.
   - `?customer_id=1`
   - `?month=2026-11`
   - `?q=FTR-2026` (Fatura no veya müşteri adı araması)
@@ -233,6 +241,9 @@ Faturaları özet tutarlarıyla birlikte listeler.
       "issue_date": "2026-10-01",
       "due_date": "2026-10-15",
       "status": "partially_paid",
+      "subtotal_cents": 5000000,
+      "vat_rate": 0,
+      "vat_cents": 0,
       "total_cents": 5000000,
       "paid_cents": 2000000,
       "remaining_cents": 3000000,
@@ -254,6 +265,9 @@ Faturanın kalemlerini (`items`) ve tahsilat geçmişini (`payments`) içeren ta
     "issue_date": "2026-10-01",
     "due_date": "2026-10-15",
     "status": "partially_paid",
+    "subtotal_cents": 5000000,
+    "vat_rate": 0,
+    "vat_cents": 0,
     "total_cents": 5000000,
     "paid_cents": 2000000,
     "remaining_cents": 3000000,
@@ -295,6 +309,7 @@ Müşteriye yeni fatura ve satır kalemleri oluşturur.
     "invoice_number": "FTR-2026-007",
     "issue_date": "2026-11-09",
     "due_date": "2026-11-30",
+    "vat_rate": 20,
     "items": [
       {
         "description": "Web Tasarım Hizmeti",
@@ -304,7 +319,10 @@ Müşteriye yeni fatura ve satır kalemleri oluşturur.
     ]
   }
   ```
-- **Başarılı Yanıt (`201 Created`):** Oluşturulan fatura detay nesnesi.
+  - `vat_rate` isteğe bağlıdır (varsayılan `0`); yalnızca `0`, `1`, `10` veya `20` kabul edilir, aksi halde `400`.
+  - KDV bir fatura kalemi **değildir**: sunucu `subtotal_cents` (kalemlerin toplamı), `vat_cents` ve `total_cents` (= ara toplam + KDV) alanlarını hesaplar. KDV tam kuruşa **yarım yukarı** yuvarlanır (ör. 1050 kuruşun %1'i = 11).
+  - Tahsilat üst sınırı ve panodaki bekleyen alacaklar KDV dahil `total_cents` üzerinden hesaplanır.
+- **Başarılı Yanıt (`201 Created`):** Oluşturulan fatura detay nesnesi (ör. `subtotal_cents: 1500000`, `vat_rate: 20`, `vat_cents: 300000`, `total_cents: 1800000`).
 
 ### `PUT /api/invoices/<id>`
 Henüz tahsilat yapılmamış bir faturayı ve kalemlerini günceller (`200 OK`).
@@ -334,6 +352,17 @@ Faturaya tahsilat ekler. **Otomatik olarak `transactions` tablosuna `income` (ge
     "transaction_id": 89,
     "invoice_status": "paid",
     "message": "Tahsilat kaydedildi ve mali hareketlere gelir olarak işlendi."
+  }
+  ```
+
+### `DELETE /api/invoices/<id>/payments/<payment_id>`
+Hatalı girilen bir tahsilatı geri alır: tahsilat kaydını, onun oluşturduğu **gelir kaydını** siler ve fatura durumunu kalan tahsilatlara göre yeniden hesaplar (`paid` → `partially_paid` / `unpaid`). Başka işletmenin veya olmayan bir tahsilat için `404` döner.
+- **Başarılı Yanıt (`200 OK`):**
+  ```json
+  {
+    "invoice_id": 7,
+    "invoice_status": "unpaid",
+    "message": "Tahsilat silindi; ilgili gelir kaydı da kaldırıldı."
   }
   ```
 
