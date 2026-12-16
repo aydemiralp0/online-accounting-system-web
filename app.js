@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const currency = (cents) => new Intl.NumberFormat("tr-TR", { style: "currency", currency: "TRY" }).format(cents / 100);
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; };
 const validDate = (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
-let records = [], customers = [], invoices = [], customersLoaded = false, editingId = null, editingCustomerId = null, deletingCustomer = null, activePaymentInvoice = null, editingInvoiceId = null, toastTimer, currentRoute = null;
+let records = [], customers = [], invoices = [], customersLoaded = false, editingId = null, editingCustomerId = null, deletingCustomer = null, activePaymentInvoice = null, editingInvoiceId = null, lastDashboard = null, toastTimer, currentRoute = null;
 const themeButton = $("theme-toggle");
 $("logout-button").addEventListener("click", async () => {
  const button = $("logout-button"); button.disabled = true;
@@ -15,6 +15,7 @@ $("logout-button").addEventListener("click", async () => {
 });
 function setTheme(theme) {
  document.documentElement.dataset.theme = theme;
+ if (lastDashboard && currentRoute === "dashboard") drawDashboardCharts();
  const dark = theme === "dark";
  themeButton.querySelector("span").textContent = dark ? "☀️" : "🌙";
  themeButton.setAttribute("aria-label", dark ? "Açık temaya geç" : "Koyu temaya geç");
@@ -374,39 +375,61 @@ function setupDashboardFilters(){
  const currentYear=now.getFullYear();yearSelect.replaceChildren(...Array.from({length:7},(_,index)=>currentYear+1-index).map(year=>new Option(String(year),String(year))));
  monthSelect.value=String(now.getMonth()+1);yearSelect.value=String(currentYear);
 }
-function svgNode(name,attributes={},textValue=""){
- const element=document.createElementNS("http://www.w3.org/2000/svg",name);
- for(const [key,value] of Object.entries(attributes))element.setAttribute(key,String(value));
- if(textValue)element.textContent=textValue;return element;
-}
 function compactMoney(cents){return new Intl.NumberFormat("tr-TR",{notation:"compact",maximumFractionDigits:1}).format(cents/100);}
-function drawMonthlyChart(series){
- const svg=$("monthly-chart"),empty=$("monthly-chart-empty"),wrap=$("monthly-chart-wrap");svg.replaceChildren();
- if(!series.some(item=>item.income_cents||item.expense_cents)){wrap.hidden=true;empty.hidden=false;return;}
- wrap.hidden=false;empty.hidden=true;const W=820,H=300,left=58,right=12,top=22,bottom=48,plotW=W-left-right,plotH=H-top-bottom;
- const maxValue=Math.max(1,...series.flatMap(item=>[item.income_cents,item.expense_cents]));const step=maxValue/4;const roundedStep=Math.pow(10,Math.floor(Math.log10(step||1)));const axisStep=Math.ceil(step/roundedStep)*roundedStep;const axisMax=axisStep*4;
- for(let index=0;index<=4;index++){const y=top+plotH-index*plotH/4;svg.append(svgNode("line",{x1:left,y1:y,x2:W-right,y2:y,class:index===0?"chart-axis":"chart-gridline"}));svg.append(svgNode("text",{x:left-9,y:y+4,"text-anchor":"end",class:"chart-axis-label"},compactMoney(axisStep*index)));}
- const group=plotW/series.length,barWidth=Math.min(16,group*.28);
- series.forEach((item,index)=>{const center=left+group*(index+.5);for(const [kind,value,className] of [["Gelir",item.income_cents,"chart-income-bar"],["Gider",item.expense_cents,"chart-expense-bar"]]){const barHeight=value/axisMax*plotH;const bar=svgNode("rect",{x:center+(kind==="Gelir"?-barWidth-1:1),y:top+plotH-barHeight,width:barWidth,height:Math.max(value?1:0,barHeight),rx:3,class:className});bar.append(svgNode("title",{},`${item.month_name} ${kind}: ${currency(value)}`));svg.append(bar);}svg.append(svgNode("text",{x:center,y:H-17,"text-anchor":"middle",class:"chart-axis-label"},item.month_name.slice(0,3)));});
+const charts={};
+function chartTheme(){
+ const css=getComputedStyle(document.documentElement),read=name=>css.getPropertyValue(name).trim();
+ return {income:read("--chart-income"),expense:read("--chart-expense"),net:read("--chart-net"),grid:read("--chart-grid"),label:read("--chart-label"),text:read("--text"),textSoft:read("--text-soft"),font:getComputedStyle(document.body).fontFamily,slices:[1,2,3,4,5,6].map(index=>read(`--chart-${index}`))};
 }
-function drawNetChart(series){
- const svg=$("net-chart"),empty=$("net-chart-empty"),wrap=$("net-chart-wrap");svg.replaceChildren();
- if(!series.some(item=>item.income_cents||item.expense_cents)){wrap.hidden=true;empty.hidden=false;return;}
- wrap.hidden=false;empty.hidden=true;const W=820,H=250,left=56,right=16,top=22,bottom=42,plotW=W-left-right,plotH=H-top-bottom;const maxAbs=Math.max(1,...series.map(item=>Math.abs(item.net_cents)));const scale=maxAbs*1.15;const yFor=value=>top+(scale-value)/(2*scale)*plotH;const zero=yFor(0);
- for(let index=-2;index<=2;index++){const value=scale*index/2,y=yFor(value);svg.append(svgNode("line",{x1:left,y1:y,x2:W-right,y2:y,class:index===0?"chart-zero-line":"chart-gridline"}));svg.append(svgNode("text",{x:left-9,y:y+4,"text-anchor":"end",class:"chart-axis-label"},compactMoney(value)));}
- const points=series.map((item,index)=>({x:left+index*plotW/(series.length-1),y:yFor(item.net_cents),item}));
- svg.append(svgNode("polyline",{points:points.map(point=>`${point.x},${point.y}`).join(" "),class:"chart-net-line"}));
- points.forEach(point=>{const dot=svgNode("circle",{cx:point.x,cy:point.y,r:4,class:point.item.net_cents<0?"chart-net-dot negative":"chart-net-dot"});dot.append(svgNode("title",{},`${point.item.month_name}: ${point.item.net_cents<0?"Zarar":"Kâr"} ${currency(Math.abs(point.item.net_cents))}`));svg.append(dot);svg.append(svgNode("text",{x:point.x,y:H-14,"text-anchor":"middle",class:"chart-axis-label"},point.item.month_name.slice(0,3)));});
+function dropChart(key){if(charts[key]){charts[key].destroy();delete charts[key];}}
+function mountChart(key,canvasId,config,theme){
+ dropChart(key);
+ if(typeof Chart==="undefined"){notify("Grafik kütüphanesi yüklenemedi.");return null;}
+ Chart.defaults.font.family=theme.font;Chart.defaults.color=theme.label;
+ charts[key]=new Chart($(canvasId),config);return charts[key];
 }
-function drawCategoryChart(breakdown,totalCents){
- const svg=$("category-chart"),wrap=$("category-chart-wrap"),empty=$("category-chart-empty"),legend=$("category-legend");svg.replaceChildren();legend.replaceChildren();
- if(!breakdown.length||totalCents<=0){wrap.hidden=true;empty.hidden=false;return;}
- wrap.hidden=false;empty.hidden=true;const circumference=2*Math.PI*70;let offset=0;const colors=["var(--chart-1)","var(--chart-2)","var(--chart-3)","var(--chart-4)","var(--chart-5)","var(--chart-6)"];
- svg.append(svgNode("circle",{cx:110,cy:110,r:70,fill:"none",stroke:"var(--chart-track)","stroke-width":25}));
- breakdown.forEach((item,index)=>{const length=circumference*item.cents/totalCents;const slice=svgNode("circle",{cx:110,cy:110,r:70,fill:"none",stroke:colors[index%colors.length],"stroke-width":25,"stroke-dasharray":`${length} ${circumference-length}`,"stroke-dashoffset":-offset,transform:"rotate(-90 110 110)"});slice.append(svgNode("title",{},`${item.category}: ${currency(item.cents)} (${item.percentage}%)`));svg.append(slice);offset+=length;
-  const line=document.createElement("div");line.className="category-legend-item";const swatch=document.createElement("i");swatch.style.setProperty("--slice-color",colors[index%colors.length]);const name=document.createElement("span");name.textContent=item.category;const amount=document.createElement("strong");amount.textContent=`${currency(item.cents)} · ${item.percentage}%`;line.append(swatch,name,amount);legend.append(line);
+function drawMonthlyChart(series,theme){
+ const empty=$("monthly-chart-empty"),wrap=$("monthly-chart-wrap");
+ if(!series.some(item=>item.income_cents||item.expense_cents)){dropChart("monthly");wrap.hidden=true;empty.hidden=false;return;}
+ wrap.hidden=false;empty.hidden=true;
+ mountChart("monthly","monthly-chart",{type:"bar",
+  data:{labels:series.map(item=>item.month_name.slice(0,3)),datasets:[
+   {label:"Gelir",data:series.map(item=>item.income_cents),backgroundColor:theme.income,borderRadius:3,maxBarThickness:16},
+   {label:"Gider",data:series.map(item=>item.expense_cents),backgroundColor:theme.expense,borderRadius:3,maxBarThickness:16}]},
+  options:{responsive:true,maintainAspectRatio:false,animation:{duration:350},
+   plugins:{legend:{display:false},tooltip:{callbacks:{title:items=>series[items[0].dataIndex].month_name,label:item=>`${item.dataset.label}: ${currency(item.parsed.y)}`}}},
+   scales:{x:{grid:{display:false},ticks:{color:theme.label}},y:{beginAtZero:true,border:{display:false},grid:{color:theme.grid},ticks:{color:theme.label,maxTicksLimit:5,callback:value=>compactMoney(value)}}}}},theme);
+}
+function drawNetChart(series,theme){
+ const empty=$("net-chart-empty"),wrap=$("net-chart-wrap");
+ if(!series.some(item=>item.income_cents||item.expense_cents)){dropChart("net");wrap.hidden=true;empty.hidden=false;return;}
+ wrap.hidden=false;empty.hidden=true;
+ const pointColors=series.map(item=>item.net_cents<0?theme.expense:theme.net);
+ mountChart("net","net-chart",{type:"line",
+  data:{labels:series.map(item=>item.month_name.slice(0,3)),datasets:[{label:"Kâr / zarar",data:series.map(item=>item.net_cents),borderColor:theme.net,borderWidth:2.5,pointRadius:4,pointHoverRadius:6,pointBackgroundColor:pointColors,pointBorderColor:pointColors,tension:0}]},
+  options:{responsive:true,maintainAspectRatio:false,animation:{duration:350},
+   plugins:{legend:{display:false},tooltip:{callbacks:{title:items=>series[items[0].dataIndex].month_name,label:item=>`${item.parsed.y<0?"Zarar":"Kâr"}: ${currency(Math.abs(item.parsed.y))}`}}},
+   scales:{x:{grid:{display:false},ticks:{color:theme.label}},y:{border:{display:false},grid:{color:context=>context.tick.value===0?theme.label:theme.grid},ticks:{color:theme.label,maxTicksLimit:5,callback:value=>compactMoney(value)}}}}},theme);
+}
+function drawCategoryChart(breakdown,totalCents,theme){
+ const wrap=$("category-chart-wrap"),empty=$("category-chart-empty"),legend=$("category-legend");legend.replaceChildren();
+ if(!breakdown.length||totalCents<=0){dropChart("category");wrap.hidden=true;empty.hidden=false;return;}
+ wrap.hidden=false;empty.hidden=true;
+ const colors=breakdown.map((item,index)=>theme.slices[index%theme.slices.length]);
+ const centerText={id:"donutCenter",afterDraw(chart){const {ctx,chartArea}=chart,x=(chartArea.left+chartArea.right)/2,y=(chartArea.top+chartArea.bottom)/2;ctx.save();ctx.textAlign="center";ctx.fillStyle=theme.text;ctx.font=`700 16px ${theme.font}`;ctx.fillText(currency(totalCents),x,y-1);ctx.fillStyle=theme.textSoft;ctx.font=`10px ${theme.font}`;ctx.fillText("Toplam gider",x,y+17);ctx.restore();}};
+ mountChart("category","category-chart",{type:"doughnut",
+  data:{labels:breakdown.map(item=>item.category),datasets:[{data:breakdown.map(item=>item.cents),backgroundColor:colors,borderWidth:0,hoverOffset:4}]},
+  options:{responsive:true,maintainAspectRatio:false,cutout:"72%",animation:{duration:350},
+   plugins:{legend:{display:false},tooltip:{callbacks:{label:item=>`${breakdown[item.dataIndex].category}: ${currency(item.parsed)} (${breakdown[item.dataIndex].percentage}%)`}}}},
+  plugins:[centerText]},theme);
+ breakdown.forEach((item,index)=>{
+  const line=document.createElement("div");line.className="category-legend-item";const swatch=document.createElement("i");swatch.style.setProperty("--slice-color",colors[index]);const name=document.createElement("span");name.textContent=item.category;const amount=document.createElement("strong");amount.textContent=`${currency(item.cents)} · ${item.percentage}%`;line.append(swatch,name,amount);legend.append(line);
  });
- const amountText=svgNode("text",{x:110,y:105,"text-anchor":"middle",class:"donut-center-amount"},currency(totalCents));const labelText=svgNode("text",{x:110,y:127,"text-anchor":"middle",class:"donut-center-label"},"Toplam gider");svg.append(amountText,labelText);
+}
+function drawDashboardCharts(){
+ if(!lastDashboard)return;
+ const theme=chartTheme();
+ drawMonthlyChart(lastDashboard.series,theme);drawNetChart(lastDashboard.series,theme);drawCategoryChart(lastDashboard.breakdown,lastDashboard.totalCents,theme);
 }
 function renderDashboardTables(lists){
  const recent=$("dashboard-recent-rows");recent.replaceChildren();
@@ -425,7 +448,7 @@ async function loadDashboard(){
   $("dashboard-pending-caption").textContent=cards.overdue_receivables_cents>0?`${currency(cards.overdue_receivables_cents)} vadesi geçmiş`:"Ay filtresinden bağımsız tüm açık faturalar";
   $("monthly-chart-caption").textContent=`${period.year} yılının 12 aylık görünümü`;$("net-chart-caption").textContent=`${period.year} · aylık gelir eksi gider`;$("category-chart-caption").textContent=`${period.month_name} ${period.year} giderleri`;
   $("dashboard-recent-caption").textContent=`${period.month_name} ${period.year} içindeki son beş kayıt`;
-  drawMonthlyChart(series);drawNetChart(series);drawCategoryChart(data.charts.categories_breakdown,cards.expense_cents);renderDashboardTables(data.lists);
+  lastDashboard={series,breakdown:data.charts.categories_breakdown,totalCents:cards.expense_cents};drawDashboardCharts();renderDashboardTables(data.lists);
   feedback.hidden=true;
  }catch(error){feedback.className="dashboard-feedback is-error";feedback.textContent=`Gösterge paneli yüklenemedi: ${error.message}`;}
 }

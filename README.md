@@ -1,6 +1,6 @@
 # Hesap — Online Accounting System
 
-Küçük işletmelerin gelir-gider takibi yapabildiği, fatura kesebildiği ve mali durum özetlerini grafiklerle gördüğü üniversite ders projesi. Uygulama; kullanıcı hesabı, müşteri yönetimi, fatura/tahsilat akışı, **Chart.js** uyumlu analitik özetleri ve Excel/PDF rapor dışa aktarımını tek bir sistemde sunar.
+Küçük işletmelerin gelir-gider takibi yapabildiği, fatura kesebildiği ve mali durum özetlerini grafiklerle gördüğü üniversite ders projesi. Uygulama; kullanıcı hesabı, müşteri yönetimi, fatura/tahsilat akışı, **Chart.js** ile çizilen analitik özet grafikleri ve Excel/PDF rapor dışa aktarımını tek bir sistemde sunar.
 
 ## Özellikler
 
@@ -13,14 +13,14 @@ Küçük işletmelerin gelir-gider takibi yapabildiği, fatura kesebildiği ve m
 - Fatura detay penceresinden fatura düzenleme, iptal etme, silme ve PDF indirme (tahsilat girilmiş faturalar düzenlenemez, iptal edilemez ve silinemez).
 - Gelir-gider ve fatura listelerinin başlığındaki **CSV indir** düğmeleri (gelir-gider dışa aktarımı seçili tür ve ay filtresini uygular).
 - Fatura tahsilatı (`invoice_payments`) girildiğinde otomatik olarak gelir (`income`) hareketi oluşturma.
-- **Chart.js** grafikleri için 12 aylık gelir/gider/kâr-zarar serisi ve kategori bazlı gider dağılımı analitik API'si.
+- **Chart.js** grafikleri (sütun, çizgi, halka) için 12 aylık gelir/gider/kâr-zarar serisi ve kategori bazlı gider dağılımı analitik API'si. Grafikler açık/koyu temaya göre yeniden renklenir.
 - Gelir-gider ve fatura listelerini Microsoft Excel uyumlu CSV (UTF-8 BOM) ve A4 PDF formatında dışa aktarma.
 - Sunum ve geliştirme için tek komutla 12 aylık zengin demo verisi yükleme (`database/seed_demo.py`).
 - Tercihi tarayıcıda hatırlanan açık ve koyu tema, mobil uyumlu arayüz.
 
 ## Teknolojiler
 
-- **Ön yüz:** HTML, CSS, JavaScript (Chart.js uyumlu analitik yapı)
+- **Ön yüz:** HTML, CSS, JavaScript, **Chart.js 4.5** (MIT lisanslı yerel kopya: `vendor/chart.umd.js`; internet bağlantısı gerekmez)
 - **Sunucu ve API:** Python, Flask, ReportLab (PDF üretimi)
 - **Veritabanı:** İlişkisel SQLite (`PRAGMA foreign_keys = ON`, kuruş cinsinden `INTEGER` tutarlar)
 
@@ -92,6 +92,9 @@ online-accounting-system-web/
 │   ├── api.md               # Detaylı REST API referansı ve ER diyagramı
 │   └── panel-taslagi.md     # Özet paneli ve davranış taslağı
 ├── tests/                   # Otomatik birim ve entegrasyon testleri
+├── vendor/
+│   ├── chart.umd.js         # Chart.js 4.5.1 (yerel kopya, CDN gerekmez)
+│   └── LICENSE-chartjs.md   # Chart.js MIT lisansı
 ├── app.js                   # Arayüz davranışı ve API çağrıları
 ├── index.html               # Gelir-gider ve muhasebe ekranı
 ├── login.html               # Giriş ve kayıt ekranı
@@ -116,6 +119,7 @@ Detaylı istek/yanıt şemaları ve ER diyagramı için **[`docs/api.md`](docs/a
 | `POST` | `/api/transactions` | Gelir veya gider kaydı ekler |
 | `PUT` | `/api/transactions/<id>` | İşlem kaydını günceller |
 | `DELETE` | `/api/transactions/<id>` | İşlem kaydını siler |
+| `POST` | `/api/transactions/import` | Tarayıcıdaki eski (`localStorage`) kayıtları, işletmenin hiç işlemi yoksa tek seferde içe aktarır |
 | `GET` | `/api/customers` | Müşterileri listeler ve filtreler (`?q=`) |
 | `POST` | `/api/customers` | Yeni müşteri ekler |
 | `PUT` | `/api/customers/<id>` | Müşteri bilgilerini günceller |

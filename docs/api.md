@@ -175,6 +175,20 @@ Bir fatura tahsilatından oluşan gelir kaydı için `409 Conflict` döner: bu k
 İşlemi siler. Başarılı olduğunda `204 No Content` döner.
 Fatura tahsilatından oluşan gelir kayıtları için `409 Conflict` döner; tahsilatı geri almak için `DELETE /api/invoices/<id>/payments/<payment_id>` kullanın.
 
+### `POST /api/transactions/import`
+Eski sürümde tarayıcının `localStorage` alanında tutulan kayıtları veritabanına tek seferde aktarır. Arayüz bunu, işletmenin hiç işlemi yokken ve tarayıcıda eski kayıt varsa otomatik olarak çağırır; başarılı olursa yerel kayıtları siler.
+- **İstek Gövdesi:** `POST /api/transactions` ile aynı şemada nesnelerden oluşan bir JSON dizisi:
+  ```json
+  [
+    { "type": "income", "cents": 50000, "date": "2026-10-01", "category": "Ürün satışı", "description": "Eski kayıt 1" },
+    { "type": "expense", "cents": 20000, "date": "2026-10-02", "category": "Ulaşım", "description": "Eski kayıt 2" }
+  ]
+  ```
+- **Başarılı Yanıt (`201 Created`):** `{ "imported": 2 }`
+- **Hatalar:**
+  - `400 Bad Request`: Gövde bir dizi değilse ya da herhangi bir kayıt geçersizse. İşlem bütündür: tek bir kayıt bile geçersizse hiçbir kayıt eklenmez.
+  - `409 Conflict`: İşletmenin veritabanında zaten işlem varsa; mevcut verinin üzerine yazılmaz.
+
 ---
 
 ## 5. Müşteri Yönetimi (`Customers`)

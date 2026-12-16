@@ -69,6 +69,12 @@ class AuthAndTransactionsTestCase(unittest.TestCase):
         self.assertEqual(res_js.status_code, 200)
         res_js.close()
 
+        # Yerel Chart.js kütüphanesi -> 200 OK
+        res_chart = self.client.get("/vendor/chart.umd.js")
+        self.assertEqual(res_chart.status_code, 200)
+        self.assertIn(b"Chart.js", res_chart.data[:200])
+        res_chart.close()
+
     def test_register_success_and_auto_session(self):
         """Yeni kullanıcı kaydı işletme ve kategorileri oluşturmalı ve otomatik oturum açmalı."""
         res = self.client.post("/api/auth/register", json={
@@ -186,6 +192,17 @@ class AuthAndTransactionsTestCase(unittest.TestCase):
         list_res = self.client.get("/api/transactions")
         self.assertEqual(list_res.status_code, 200)
         self.assertEqual(len(list_res.get_json()), 0)
+
+    def test_transactions_import_is_all_or_nothing(self):
+        """Listede geçersiz kayıt varsa hiçbir kayıt eklenmemeli; dizi olmayan gövde reddedilmeli."""
+        self.client.post("/api/auth/login", json={"username": "mevcut_user", "password": "sifre1234"})
+        mixed = [
+            {"type": "income", "cents": 50000, "date": "2026-10-01", "category": "Ürün satışı", "description": "Geçerli"},
+            {"type": "income", "cents": -5, "date": "2026-10-02", "category": "Ürün satışı", "description": "Geçersiz tutar"},
+        ]
+        self.assertEqual(self.client.post("/api/transactions/import", json=mixed).status_code, 400)
+        self.assertEqual(self.client.get("/api/transactions").get_json(), [])
+        self.assertEqual(self.client.post("/api/transactions/import", json={"type": "income"}).status_code, 400)
 
 
 if __name__ == "__main__":

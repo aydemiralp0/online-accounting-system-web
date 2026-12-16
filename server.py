@@ -480,6 +480,12 @@ def script():
     return send_from_directory(ROOT, "app.js")
 
 
+@app.get("/vendor/chart.umd.js")
+def chart_library():
+    # Chart.js yerel olarak sunulur; sunum sırasında internet bağlantısı gerekmez.
+    return send_from_directory(ROOT / "vendor", "chart.umd.js", max_age=86400)
+
+
 @app.get("/back.jpg")
 def login_background():
     # Dosya uzantısı .jpg olsa da içeriği AVIF olduğu için MIME türü açıkça verilir.
