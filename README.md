@@ -10,6 +10,8 @@ Küçük işletmelerin gelir-gider takibi yapabildiği, fatura kesebildiği ve m
 - Gelir ve gider ekleme, düzenleme ve silme; kategorize edilmiş ilişkisel SQLite kaydı.
 - Müşteri (`customers`) ekleme, arama, düzenleme ve silme.
 - Fatura (`invoices`) ve satır kalemleri (`invoice_items`) oluşturma, vade ve durum (`unpaid`, `partially_paid`, `paid`, `cancelled`) takibi.
+- Fatura detay penceresinden fatura düzenleme, iptal etme, silme ve PDF indirme (tahsilat girilmiş faturalar düzenlenemez, iptal edilemez ve silinemez).
+- Gelir-gider ve fatura listelerinin başlığındaki **CSV indir** düğmeleri (gelir-gider dışa aktarımı seçili tür ve ay filtresini uygular).
 - Fatura tahsilatı (`invoice_payments`) girildiğinde otomatik olarak gelir (`income`) hareketi oluşturma.
 - **Chart.js** grafikleri için 12 aylık gelir/gider/kâr-zarar serisi ve kategori bazlı gider dağılımı analitik API'si.
 - Gelir-gider ve fatura listelerini Microsoft Excel uyumlu CSV (UTF-8 BOM) ve A4 PDF formatında dışa aktarma.

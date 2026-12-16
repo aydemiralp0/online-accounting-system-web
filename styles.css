@@ -1589,6 +1589,8 @@ dialog {
 }
 .invoice-detail-actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: flex-end;
   margin-top: 18px;
 }
@@ -2285,4 +2287,16 @@ body.auth-page {
 }
 .confirm-message {
   white-space: pre-line;
+}
+
+.heading-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.heading-actions .secondary {
+  padding: 10px 14px;
+  white-space: nowrap;
 }
