@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import date, timedelta
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
@@ -102,12 +103,18 @@ class DashboardApiTestCase(unittest.TestCase):
             "items": [{"description": "Eski Danışmanlık", "quantity": 1, "unit_amount_cents": 1500000}]
         })
 
-        # Gelecek vadeli fatura: 10.000 TL, 3.000 TL'si ödendi, kalan 7.000 TL
+        # Gelecek vadeli fatura: 10.000 TL, 3.000 TL'si ödendi
+        # Vade tarihi her zaman bugünden bir gün sonrası olsun.
+        future_due_date = (date.today() + timedelta(days=1)).isoformat()
+
         inv_future_res = self.client.post("/api/invoices", json={
-            "customer_id": cust_id, "invoice_number": "FTR-GELECEK-02",
-            "issue_date": "2026-11-01", "due_date": "2026-12-15",
+            "customer_id": cust_id,
+            "invoice_number": "FTR-GELECEK-02",
+            "issue_date": "2026-11-01",
+            "due_date": future_due_date,
             "items": [{"description": "Gelecek Hizmet", "quantity": 1, "unit_amount_cents": 1000000}]
         })
+
         inv_future_id = inv_future_res.get_json()["id"]
         self.client.post(f"/api/invoices/{inv_future_id}/payments", json={
             "amount_cents": 300000, "payment_date": "2026-11-02"
