@@ -16,6 +16,8 @@ database/*.db
 database/*.db-shm
 database/*.db-wal
 database/.secret_key
+venv/
+.venv/
 
 # Local tools and operating system files
 .idea/
