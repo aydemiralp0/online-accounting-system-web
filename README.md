@@ -224,7 +224,7 @@ Giriş ekranındaki **Hesap oluştur** seçeneğiyle yeni hesap açılabilir. Ku
 
 ### Üyeler ve roller
 
-**İşletme Ayarları** sayfasında yönetici bir rol seçip davet kodu oluşturur ve kodu davet ettiği kişiye iletir. Kod bir kez kullanılır ve 7 gün geçerlidir. Davet edilen kişi kodu **Hesap oluştur** ekranında veya hesabı varsa kendi İşletme Ayarları sayfasında yazar.
+**İşletme Ayarları** sayfasında yönetici bir rol seçip davet kodu oluşturur ve kodu davet ettiği kişiye iletir. Kod bir kez kullanılır ve 7 gün geçerlidir; oluşturan kişi yöneticilikten çıkarsa hemen geçersiz olur. Davet edilen kişi kodu **Hesap oluştur** ekranında veya hesabı varsa kendi İşletme Ayarları sayfasında yazar.
 
 | Rol | Yapabildikleri |
 | --- | --- |

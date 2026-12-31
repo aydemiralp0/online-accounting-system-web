@@ -37,12 +37,24 @@ def create_business(connection, username):
 
 
 def find_invite(connection, code):
-    """The valid invitation with this code, else None. Call it with the write lock held."""
+    """The valid invitation with this code, else None. Call it with the write lock held.
+
+    The creator must still be an admin: a code that was stored while its creator was being
+    removed, or before removal deleted codes, does not count.
+    """
     connection.execute("DELETE FROM business_invites WHERE expires_at <= CURRENT_TIMESTAMP")
     if not isinstance(code, str):
         return None
-    return connection.execute(
-        "SELECT id, business_id, role FROM business_invites WHERE code_hash = ?", (code_hash(code),)).fetchone()
+    return connection.execute("""
+        SELECT i.id, i.business_id, i.role FROM business_invites i
+        JOIN business_members m ON m.business_id = i.business_id AND m.user_id = i.created_by AND m.role = 'admin'
+        WHERE i.code_hash = ?
+    """, (code_hash(code),)).fetchone()
+
+
+def delete_invites_of(connection, business_id, user_id):
+    """For a user who stops being an admin: their unused codes must not bring anyone in."""
+    connection.execute("DELETE FROM business_invites WHERE business_id = ? AND created_by = ?", (business_id, user_id))
 
 
 def use_invite(connection, invite, user_id):
@@ -118,6 +130,8 @@ def change_role(user_id):
         changed = connection.execute(
             "UPDATE business_members SET role = ? WHERE business_id = ? AND user_id = ?", (role, business_id, user_id)
         ).rowcount
+        if role != "admin":
+            delete_invites_of(connection, business_id, user_id)
     if not changed:
         return jsonify(error="Üye bulunamadı."), 404
     return jsonify(user_id=user_id, role=role, message="Rol değiştirildi.")
@@ -130,6 +144,7 @@ def remove_member(connection, business_id, user_id):
     if not connection.execute(
             "DELETE FROM business_members WHERE business_id = ? AND user_id = ?", (business_id, user_id)).rowcount:
         return jsonify(error="Üye bulunamadı."), 404
+    delete_invites_of(connection, business_id, user_id)
     return None
 
 

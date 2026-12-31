@@ -321,7 +321,7 @@ Bir kullanıcı birden çok işletmeye, bir işletme birden çok kullanıcıya b
 - **`DELETE /api/members/me`** (her rol): Açık işletmeden ayrılır; kullanıcının başka bir işletmesi, yoksa boş yeni bir işletme açılır.
 
 ### Davet Kodu
-Kurtarma koduyla aynı biçimdedir (`XXXX-XXXX-XXXX-XXXX`, 80 bit). Bir kez kullanılır, 7 gün geçerlidir ve yalnızca özeti saklanır; bu yüzden sonradan yeniden gösterilemez.
+Kurtarma koduyla aynı biçimdedir (`XXXX-XXXX-XXXX-XXXX`, 80 bit). Bir kez kullanılır, 7 gün geçerlidir ve yalnızca özeti saklanır; bu yüzden sonradan yeniden gösterilemez. Kodu oluşturan yönetici işletmeden çıkarılır, ayrılır veya yöneticilikten düşürülürse o işletme için oluşturduğu kullanılmamış kodlar silinir; diğer yöneticilerin kodları geçerli kalır.
 
 - **`POST /api/invites`** (yönetici): `{"role": "viewer"}` ile kod oluşturur. Yanıt (`201 Created`): `{"id": 3, "code": "7K3M-Q9XT-04BD-WZ5H", "role": "viewer", "created_at": "…", "expires_at": "…"}`
 - **`GET /api/invites`** (yönetici): Kullanılmamış ve süresi dolmamış davetler (`id`, `role`, `created_at`, `expires_at`, `created_by`); kodun kendisi dönmez.

@@ -244,6 +244,69 @@ class LeavingTests(MemberCase):
         self.error(self.owner.delete("/api/members/999"), 404)
         self.error(self.owner.put(f"/api/members/{self.me_id('misafir')}", json={"role": "admin"}), 404)
 
+    def assert_only_the_owners_code_works(self, former, codes, kept):
+        """``former`` created ``codes`` (one per role) and is no longer an admin of the owner's business."""
+        self.assertEqual({row["created_by"] for row in self.ok(self.owner.get("/api/invites"))}, {"sahip"})
+        for number, code in enumerate(codes):
+            self.assertIn("geçersiz", self.error(former.post("/api/businesses/join", json={"code": code})))
+            self.register(f"arkadas{number}", status=400, invite_code=code)
+        self.register("davetli", invite_code=kept)
+        self.assertEqual(self.members()["davetli"]["role"], "viewer")
+
+    def second_admin(self):
+        """A second admin, their codes and a code of the owner."""
+        second = self.join("ikinci", "admin")
+        return second, [self.invite(role, second) for role in ("admin", "editor", "viewer")], self.invite("viewer")
+
+    def test_codes_of_a_removed_admin_stop_working(self):
+        second, codes, kept = self.second_admin()
+        self.ok(self.owner.delete(self.member_url("ikinci")))
+        self.assert_only_the_owners_code_works(self.login("ikinci"), codes, kept)
+
+    def test_codes_of_an_admin_who_left_stop_working(self):
+        for url in ("/api/members/me", None):  # kendi numarasıyla çıkarma da ayrılmadır
+            with self.subTest(url):
+                self.setUp()
+                second, codes, kept = self.second_admin()
+                self.ok(second.delete(url or self.member_url("ikinci")))
+                self.assert_only_the_owners_code_works(second, codes, kept)
+
+    def test_codes_of_a_demoted_admin_stop_working(self):
+        for role in ("editor", "viewer"):
+            with self.subTest(role):
+                self.setUp()
+                second, codes, kept = self.second_admin()
+                self.ok(self.owner.put(self.member_url("ikinci"), json={"role": role}))
+                self.ok(second.delete("/api/members/me"))
+                self.assert_only_the_owners_code_works(second, codes, kept)
+
+    def test_codes_do_not_come_back_with_the_admin_role(self):
+        second, codes, _ = self.second_admin()
+        for role in ("editor", "admin"):
+            self.ok(self.owner.put(self.member_url("ikinci"), json={"role": role}))
+        for code in codes:
+            self.register("yeni", status=400, invite_code=code)
+
+    def test_code_stored_after_its_admin_lost_the_role_is_rejected(self):
+        """Davet, çıkarmayla aynı anda veya bu düzeltmeden önceki sürümde kaydedilmiş olabilir."""
+        second, codes, kept = self.second_admin()
+        self.rows("UPDATE business_members SET role = 'editor' WHERE user_id = ?", self.me_id("ikinci"))
+        for code in codes:
+            self.register("yeni", status=400, invite_code=code)
+        self.register("davetli", invite_code=kept)
+
+    def test_codes_for_other_businesses_and_refused_changes_are_kept(self):
+        second = self.register("ikinci")
+        own = self.invite("viewer", second)
+        self.ok(second.post("/api/businesses/join", json={"code": self.invite("admin")}))
+        kept = self.invite("viewer")
+        self.ok(self.owner.put(self.member_url("sahip"), json={"role": "admin"}))
+        self.ok(self.owner.delete(self.member_url("ikinci")))
+        self.error(self.owner.put(self.member_url("sahip"), json={"role": "viewer"}), 409)
+        self.error(self.owner.delete("/api/members/me"), 409)
+        self.register("birinci", invite_code=own)
+        self.register("davetli", invite_code=kept)
+
     def me_id(self, name):
         return self.rows("SELECT id FROM users WHERE username = ?", name)[0][0]
 
