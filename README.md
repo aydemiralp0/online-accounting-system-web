@@ -165,6 +165,8 @@ Mevcut bütün işlem ve faturalar TL kabul edilir (`currency = TRY`, kur 1); tu
 
 Adres ve vergi bilgisi alanları eski veritabanlarına boş olarak eklenir. Bu sürümden önce kesilmiş faturalar, düzenlenmedikçe işletmenin ve müşterinin güncel bilgilerini gösterir.
 
+Silinen işlem, müşteri, kategori, fatura, tahsilat, iade ve davetin iç numarası (`id`) yeni bir kayda verilmez (`AUTOINCREMENT`). Eski veritabanında bu tablolar açılışta aynı kayıtlarla yeniden kurulur. Yedek geri yüklenince numaralar da yedekteki yerinden devam eder; geri yüklemeden sonra açık kalan sekmeleri yenileyin.
+
 ## Otomatik Testler
 
 Backend API uçlarının ve veritabanı izolasyonunun doğruluğunu test etmek için:

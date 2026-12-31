@@ -318,11 +318,63 @@ def _add_currencies(connection: sqlite3.Connection) -> None:
                 connection.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
 
 
+# Uçların id ile adreslediği ve silinebilen kayıtlar. Kullanıcı ve işletme silinmediği için listede yoktur.
+AUTOINCREMENT_TABLES = ("business_invites", "categories", "transactions", "customers", "invoices",
+                        "invoice_payments", "invoice_refunds")
+
+
+def _stop_id_reuse(connection: sqlite3.Connection) -> None:
+    """Rebuild tables with AUTOINCREMENT, which SQLite cannot add to an existing table.
+
+    Follows https://www.sqlite.org/lang_altertable.html#otheralter. The new table is made from the
+    definition in the file, so its columns, their order and every constraint stay as they are.
+    """
+    outdated = []
+    for table in AUTOINCREMENT_TABLES:
+        row = connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
+        if row and "INTEGER PRIMARY KEY AUTOINCREMENT" not in row[0]:
+            outdated.append((table, row[0]))
+    if not outdated:
+        return
+    if connection.execute("PRAGMA foreign_keys").fetchone()[0]:
+        # DROP TABLE, bağlı kayıtları ON DELETE kurallarıyla silerdi (ör. faturanın kalemlerini).
+        raise RuntimeError("Şema güncellemesi, yabancı anahtarlar açıkken başlatılmış bir işlemin içinde yapılamaz.")
+
+    def broken_references():
+        return sorted(map(repr, connection.execute("PRAGMA foreign_key_check").fetchall()))
+
+    broken = broken_references()
+    for table, sql in outdated:
+        new_sql, changes = re.subn(
+            rf'\ACREATE TABLE "?{table}"?\s*\((\s*)id INTEGER PRIMARY KEY\b',
+            rf"CREATE TABLE {table}_new (\1id INTEGER PRIMARY KEY AUTOINCREMENT", sql)
+        if not changes:
+            raise RuntimeError(f"{table} tablosunun tanımı beklenenden farklı; veritabanı güncellenmedi.")
+        extras = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL",
+            (table,)).fetchall()
+        connection.execute(new_sql)
+        connection.execute(f"INSERT INTO {table}_new SELECT * FROM {table}")
+        connection.execute(f"DROP TABLE {table}")
+        connection.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+        for (extra,) in extras:
+            connection.execute(extra)
+    # Önceden bozuk olan bağlantı güncellemeyi engellemez; yenisi oluşursa her şey geri alınır.
+    if broken_references() != broken:
+        raise RuntimeError("Kayıtlar arasındaki bağlantılar korunamadı; veritabanı güncellenmedi.")
+
+
 def migrate_schema(connection: sqlite3.Connection) -> None:
     """Bring an older database up to date (idempotent).
 
     Everything happens in one transaction that the caller commits; after an
     error or a crash the file is as it was before.
+
+    Foreign keys are switched off for the rebuild of tables, and SQLite ignores that
+    switch inside a transaction. A caller that keeps using the connection turns
+    them on again after its commit.
+
+    v13: AUTOINCREMENT ids, so the id of a deleted record is never used again; no record changes.
 
     v12: currency, exchange rate and foreign amount columns; existing records are in lira.
 
@@ -356,6 +408,8 @@ def migrate_schema(connection: sqlite3.Connection) -> None:
     # Python, ALTER TABLE için kendiliğinden işlem açmaz; açılmazsa her adım ayrı ayrı kalıcı olurdu.
     owns_transaction = not connection.in_transaction
     if owns_transaction:
+        foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()[0]
+        connection.execute("PRAGMA foreign_keys = OFF")
         connection.execute("BEGIN IMMEDIATE")
     try:
         _add_session_keys(connection)
@@ -368,9 +422,11 @@ def migrate_schema(connection: sqlite3.Connection) -> None:
         _add_refunds(connection)
         _add_members(connection)
         _add_currencies(connection)
+        _stop_id_reuse(connection)  # son adım: tabloları bütün sütunlarıyla kopyalar
     except BaseException:
         if owns_transaction:
             connection.rollback()
+            connection.execute(f"PRAGMA foreign_keys = {foreign_keys}")
         raise
 
 

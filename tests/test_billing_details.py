@@ -292,9 +292,9 @@ class InvoicePartyTests(BillingCase):
         self.assertEqual(self.client.delete(f"/api/invoices/{second}").status_code, 204)
         self.assertEqual(self.rows("SELECT invoice_id FROM invoice_parties"), [(first,)])
         self.change_everything()
-        # SQLite silinen son faturanın numarasını yeniden kullanır; eski bilgi yeni faturaya geçmemeli.
-        self.assertEqual(self.add_invoice(self.customer_id)["id"], second)
-        self.assertEqual(self.parties(second), (NEW_BUSINESS, NEW_CUSTOMER))
+        third = self.add_invoice(self.customer_id)["id"]
+        self.assertNotIn(third, (first, second))
+        self.assertEqual(self.parties(third), (NEW_BUSINESS, NEW_CUSTOMER))
 
     def test_invoice_is_not_saved_without_its_details(self):
         self.execute("CREATE TRIGGER engel BEFORE INSERT ON invoice_parties BEGIN SELECT RAISE(ABORT, 'engel'); END")

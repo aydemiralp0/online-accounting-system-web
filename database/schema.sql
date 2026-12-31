@@ -1,5 +1,6 @@
 -- Hesap: küçük işletme gelir-gider ve fatura veritabanı
 -- SQLite; para değerleri kayan nokta yerine kuruş cinsinden INTEGER saklanır.
+-- AUTOINCREMENT: silinen kaydın id'si yeniden verilmez; eski kalan bir sekme başka bir kaydı değiştiremez.
 
 PRAGMA foreign_keys = ON;
 
@@ -35,7 +36,7 @@ CREATE TABLE IF NOT EXISTS business_members (
 
 -- Tek kullanımlık davet kodları; kod kullanılınca satır silinir.
 CREATE TABLE IF NOT EXISTS business_invites (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
     code_hash TEXT NOT NULL UNIQUE,
     role TEXT NOT NULL CHECK (role IN ('admin', 'editor', 'viewer')),
@@ -45,7 +46,7 @@ CREATE TABLE IF NOT EXISTS business_invites (
 );
 
 CREATE TABLE IF NOT EXISTS categories (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
@@ -54,7 +55,7 @@ CREATE TABLE IF NOT EXISTS categories (
 );
 
 CREATE TABLE IF NOT EXISTS transactions (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
     category_id INTEGER NOT NULL,
     type TEXT NOT NULL CHECK (type IN ('income', 'expense')),
@@ -82,7 +83,7 @@ CREATE INDEX IF NOT EXISTS idx_transactions_business_type_date
     ON transactions (business_id, type, transaction_date DESC);
 
 CREATE TABLE IF NOT EXISTS customers (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
     name TEXT NOT NULL CHECK (length(trim(name)) > 0),
     email TEXT,
@@ -97,7 +98,7 @@ CREATE TABLE IF NOT EXISTS customers (
 );
 
 CREATE TABLE IF NOT EXISTS invoices (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
     customer_id INTEGER NOT NULL,
     invoice_number TEXT NOT NULL,
@@ -152,7 +153,7 @@ CREATE TABLE IF NOT EXISTS invoice_parties (
 );
 
 CREATE TABLE IF NOT EXISTS invoice_payments (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
     invoice_id INTEGER NOT NULL,
     amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
@@ -167,7 +168,7 @@ CREATE TABLE IF NOT EXISTS invoice_payments (
 
 -- Müşteriye geri ödenen tahsilat. Fatura borcunu değiştirmez; gider kaydı transaction_id ile bağlıdır.
 CREATE TABLE IF NOT EXISTS invoice_refunds (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
     invoice_id INTEGER NOT NULL,
     amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),

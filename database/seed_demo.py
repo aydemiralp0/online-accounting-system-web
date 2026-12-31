@@ -31,10 +31,10 @@ class SeedError(Exception):
 
 
 def ensure_schema(connection: sqlite3.Connection) -> None:
-    connection.execute("PRAGMA foreign_keys = ON")
     connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     migrate_schema(connection)
     connection.commit()
+    connection.execute("PRAGMA foreign_keys = ON")  # migrate_schema kapatır
 
 
 def ensure_demo_account(connection: sqlite3.Connection) -> int:

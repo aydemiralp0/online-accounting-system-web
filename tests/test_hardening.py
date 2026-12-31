@@ -155,6 +155,7 @@ class LegacyMigrationTests(unittest.TestCase):
         self.legacy_ok = invoice("A", [("Hizmet", 2, 10000), ("KDV (%20)", 1, 4000)])
         self.user_typed = invoice("B", [("Hizmet", 1, 10000), ("KDV (%20)", 1, 777)])   # tutar uyuşmuyor
         self.plain = invoice("C", [("Hizmet", 1, 5000)])
+        conn.commit()
         return conn
 
     @staticmethod
