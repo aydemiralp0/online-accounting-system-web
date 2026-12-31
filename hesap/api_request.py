@@ -1,6 +1,7 @@
 """Reads JSON bodies: the one place that rejects text the database cannot store."""
 
 from flask import Request
+from werkzeug.exceptions import RequestEntityTooLarge
 
 
 class InvalidTextError(Exception):
@@ -33,6 +34,16 @@ def has_invalid_text(payload):
 
 
 class ApiRequest(Request):
+    def get_data(self, *args, **kwargs):
+        """The body; 413 when a chunked one reaches the limit.
+
+        Werkzeug cuts such a body at the limit without an error, and the rest would look like broken JSON.
+        """
+        data = super().get_data(*args, **kwargs)
+        if self.content_length is None and self.stream.tell() >= self.max_content_length:
+            raise RequestEntityTooLarge
+        return data
+
     def get_json(self, *args, **kwargs):
         """Parsed body; raises InvalidTextError for text that cannot be stored.
 

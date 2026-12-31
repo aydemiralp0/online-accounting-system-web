@@ -139,9 +139,14 @@ Adımlar, alan adı sunucuya yönlendirilmiş bir Ubuntu 24.04 (Python 3.12) sun
 
    ```text
    hesap.example.com {
+       request_body {
+           max_size 31MB
+       }
        reverse_proxy 127.0.0.1:8000
    }
    ```
+
+   `max_size`, uygulamanın kendi gövde sınırının (yaklaşık 30 MB) biraz üstündedir; daha küçük yazılırsa büyük CSV dosyaları aktarılamaz.
 
 `https://` adresini açıp hesabınızı oluşturun. Kayıt ekranı adresi bilen herkese açıktır; her yeni hesap yalnızca kendi işletmesini görür.
 

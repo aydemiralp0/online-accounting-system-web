@@ -6,6 +6,7 @@ import threading
 import time
 
 from flask import current_app, g, jsonify, request, session
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from hesap.db import db
 
@@ -13,8 +14,22 @@ from hesap.db import db
 AUTH_RATE_LIMIT_MAX_ATTEMPTS = 10
 AUTH_RATE_LIMIT_MAX_PER_ADDRESS = 50  # bir adresin bütün kullanıcı adlarındaki toplam hatalı girişi
 AUTH_RATE_LIMIT_WINDOW_SECONDS = 60
+# En büyük CSV: 5 milyon karakter (hesap/imports.py), JSON'da ``\u015f`` gibi en çok 6 bayt; kalanı gövdenin geri kalanı içindir.
+MAX_BODY_BYTES = 30_100_000
+MAX_AUTH_BODY_BYTES = 16 * 1024  # /api/auth/*: oturum açmadan ulaşılabilir, yalnızca birkaç kısa metin taşır
 _AUTH_ATTEMPTS = {}
 _AUTH_LOCK = threading.Lock()
+
+
+def limit_body_size():
+    """Before every request: refuse a body that announces too many bytes, without reading it.
+
+    A chunked body has no announced size; ``ApiRequest.get_data`` stops reading it at the same limit.
+    """
+    if request.blueprint == "auth":
+        request.max_content_length = MAX_AUTH_BODY_BYTES
+    if (request.content_length or 0) > request.max_content_length:
+        raise RequestEntityTooLarge
 
 
 def clear_rate_limits():

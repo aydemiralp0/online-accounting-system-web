@@ -147,12 +147,18 @@ jobs:
         run: |
           set -x
           # Bazı GitHub makinelerinde 443 doludur; bu yüzden burada 8443 kullanılır
-          printf '{\n    auto_https disable_redirects\n}\nlocalhost:8443 {\n    reverse_proxy 127.0.0.1:8000\n}\n' | sudo tee /etc/caddy/Caddyfile
+          { printf '{\n    auto_https disable_redirects\n}\n'
+            sed -n '/^   hesap.example.com {/,/^   }/p' README.md | sed 's/^   //; s/^hesap.example.com/localhost:8443/'
+          } | sudo tee /etc/caddy/Caddyfile
+          grep -q "^localhost:8443 {" /etc/caddy/Caddyfile
+          grep -q "max_size" /etc/caddy/Caddyfile
           sudo timeout 60 systemctl restart caddy
           send() { curl -fsS -k --max-time 15 --retry 5 --retry-all-errors -b "$RUNNER_TEMP/jar" -c "$RUNNER_TEMP/jar" -H "Content-Type: application/json" "$@"; }
           send https://localhost:8443/healthz
           send https://localhost:8443/api/auth/register -d '{"username": "ayse", "password": "ilk_sifre_123"}' > /dev/null
           send https://localhost:8443/api/customers -d '{"name": "Deneme Ltd."}'
+          head -c 20000 /dev/zero | tr '\0' x > "$RUNNER_TEMP/big"
+          test "$(curl -sS -k --max-time 15 -o /dev/null -w '%{http_code}' -H "Content-Type: application/json" --data-binary "@$RUNNER_TEMP/big" https://localhost:8443/api/auth/login)" = 413
           sudo systemctl restart hesap
           send https://localhost:8443/api/customers | grep "Deneme Ltd."
           cd /opt/hesap && sudo -u hesap venv/bin/python database/backup.py al

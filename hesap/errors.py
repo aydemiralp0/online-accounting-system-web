@@ -16,6 +16,7 @@ def handle_invalid_text(error):
 API_ERROR_MESSAGES = {
     404: "İstenen adres bulunamadı.",
     405: "Bu adres için istek yöntemi desteklenmiyor.",
+    413: "Gönderilen veri çok büyük.",
     500: "Sunucuda beklenmeyen bir hata oluştu.",
 }
 

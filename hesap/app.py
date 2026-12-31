@@ -12,7 +12,7 @@ from hesap.api_request import ApiRequest, InvalidTextError
 from hesap.config import load_secret_key
 from hesap.db import MAX_INTEGER
 from hesap.errors import handle_database_error, handle_http_error, handle_invalid_text, handle_unexpected_error
-from hesap.security import apply_security_headers
+from hesap.security import MAX_BODY_BYTES, apply_security_headers, limit_body_size
 
 
 class RecordIdConverter(IntegerConverter):
@@ -29,11 +29,13 @@ def create_app(import_name):
     app.url_map.converters["int"] = RecordIdConverter
     app.secret_key = load_secret_key()
     app.config.update(
+        MAX_CONTENT_LENGTH=MAX_BODY_BYTES,
         HTTPS_MODE=os.environ.get("HESAP_HTTPS", "0") == "1",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("HESAP_HTTPS", "0") == "1",
     )
+    app.before_request(limit_body_size)
     app.after_request(apply_security_headers)
     app.register_error_handler(sqlite3.OperationalError, handle_database_error)
     app.register_error_handler(InvalidTextError, handle_invalid_text)

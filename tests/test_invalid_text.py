@@ -230,8 +230,16 @@ class InvalidBodyTests(InvalidTextCase):
     def test_too_deep_nesting_is_an_invalid_body(self):
         self.add_records()
         before = self.dump()
+        long = ("[" * 100_000, "[" * 100_000 + "]" * 100_000, '{"name":' * 100_000 + "1" + "}" * 100_000)
+        # Giriş uçlarında gövde sınırı 16 KB'tır (#83): daha uzunu okunmaz, sınıra sığan en derin gövde ise yine 400 alır.
+        short = ("[" * 16_000, "[" * 8_000 + "]" * 8_000)
+        for method, rule in AUTH_ENDPOINTS:
+            for body in long:
+                with self.subTest(method=method, rule=rule, body=body[:9], too_large=True):
+                    res = self.client.open(rule, method=method, data=body, content_type="application/json")
+                    self.assertEqual(self.error(res, 413), "Gönderilen veri çok büyük.")
         for (method, rule) in [*JSON_ENDPOINTS, *AUTH_ENDPOINTS]:
-            for body in ("[" * 100_000, "[" * 100_000 + "]" * 100_000, '{"name":' * 100_000 + "1" + "}" * 100_000):
+            for body in short if (method, rule) in AUTH_ENDPOINTS else long:
                 with self.subTest(method=method, rule=rule, body=body[:9]):
                     server.clear_rate_limits()
                     res = self.client.open(url_of(rule), method=method, data=body, content_type="application/json")
