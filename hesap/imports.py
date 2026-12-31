@@ -138,7 +138,10 @@ def parse_date(text):
 
 def parse_amount(text):
     """Kuruş of 1.234,56 or 1234.56; None when it is not clear which amount is meant."""
-    text = re.sub(r"^₺\s*|\s*(?:₺|TL|TRY)$", "", text)
+    # Para birimi düzenli ifadeyle ayrılmaz: uzun bir boşluk dizisinde geri izleme sunucuyu dondururdu.
+    text = text.removeprefix("₺").lstrip()
+    mark = next((mark for mark in ("₺", "TL", "TRY") if text.endswith(mark)), "")
+    text = text.removesuffix(mark).rstrip()
     if len(text) > 20:
         return None
     match = (re.fullmatch(r"([0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)(?:,([0-9]{1,2}))?", text)

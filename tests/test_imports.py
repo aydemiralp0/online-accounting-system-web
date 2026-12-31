@@ -2,9 +2,11 @@
 
 from contextlib import closing
 import sqlite3
+import time
 import unittest
 
 import server
+from hesap.imports import parse_amount
 from tests.helpers import sign_in
 from tests.test_line_vat import LineVatCase, line
 
@@ -75,6 +77,25 @@ class TransactionImportTests(ImportCase):
                 row = self.only(f"2026-02-01;Gelir;Hizmet geliri;X;{text}")
                 self.assertIsNone(row["record"])
                 self.assertIn("utar", row["error"])
+
+    def test_currency_marks_around_the_amount(self):
+        for text in ("₺5", "₺ 5", "₺   5", "5₺", "5 ₺", "5TL", "5   TL", "5 TRY", "₺ 5 TL", "₺\u00a05"):
+            with self.subTest(text):
+                self.assertEqual(parse_amount(text), 500)
+        for text in ("₺", "TL", "₺₺5", "5 TL TL", "TL 5", "5 tl", "5 USD", "5 5"):
+            with self.subTest(text):
+                self.assertIsNone(parse_amount(text))
+
+    def test_long_amount_cells_are_rejected_quickly(self):
+        """Tek işlem çalıştığı için yavaş bir hücre bütün işletmeleri bekletirdi (#82)."""
+        spaces = " " * 100_000
+        for text in (f"1{spaces}x", f"₺{spaces}x", f"1{spaces}TLx", f"1{spaces}1 TL", "₺" * 100_000, "1" * 100_000):
+            with self.subTest(text[:2] + text[-3:]):
+                started = time.perf_counter()
+                self.assertIsNone(parse_amount(text))
+                self.assertLess(time.perf_counter() - started, 0.1)
+        row = self.only(f"2026-02-01;Gelir;Hizmet geliri;X;1{spaces}x")
+        self.assertIn("Tutar okunamadı", row["error"])
 
     def test_row_errors_do_not_hide_the_other_rows(self):
         rows = self.preview(HEADER + "31.02.2026;Gelir;Hizmet geliri;X;1\n2026-02-01;Transfer;Hizmet geliri;X;1\n"
