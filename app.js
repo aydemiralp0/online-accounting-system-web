@@ -615,11 +615,13 @@ function invoiceHistory(invoice){ // tahsilat, iade ve iptal; eskiden yeniye
  if(invoice.cancelled_at){const row=document.createElement("tr");row.append(cell(formatTimestamp(invoice.cancelled_at)),cell("Fatura iptal edildi"),cell("—","amount-cell"),cell(""));body.append(row);}
  table.append(body);wrap.append(table);return wrap;
 }
+let invoiceDetailRequest=null; // pencere yalnızca son açılan faturayı gösterir; geç gelen yanıt veya hata yazılmaz
 async function openInvoiceDetail(invoiceId){
+ const request=new AbortController(); invoiceDetailRequest?.abort(); invoiceDetailRequest=request;
  $("invoice-detail-title").textContent="Fatura yükleniyor…"; $("invoice-detail-body").replaceChildren(); if(!$("invoice-detail-dialog").open)$("invoice-detail-dialog").showModal();
  try{
-  const invoice=await api(`/api/invoices/${invoiceId}`); $("invoice-detail-title").textContent=invoice.invoice_number;
-  const body=$("invoice-detail-body"), meta=document.createElement("div"); meta.className="invoice-detail-meta";
+  const invoice=await api(`/api/invoices/${invoiceId}`,{signal:request.signal}); if(request.signal.aborted)return;
+  const body=document.createDocumentFragment(), meta=document.createElement("div"); meta.className="invoice-detail-meta";
   for(const [label,value] of [["Düzenleme tarihi",formatDate(invoice.issue_date)],["Vade tarihi",formatDate(invoice.due_date)],["Durum",invoiceDisplayStatusLabel(invoice)],...(invoice.currency==="TRY"?[]:[["Kur",`1 ${invoice.currency} = ${rateText(invoice.exchange_rate_e4)} TL`]])]){const item=document.createElement("div"),caption=document.createElement("small"),text=document.createElement("strong");caption.textContent=label;text.textContent=value;item.append(caption,text);meta.append(item);}
   const parties=document.createElement("div");parties.className="invoice-parties";parties.append(invoiceParty("Satıcı",invoice.seller),invoiceParty("Müşteri",invoice.customer));
   body.append(parties,meta,...authorLine(invoice)); const tableWrap=document.createElement("div"); tableWrap.className="table-wrap invoice-detail-table-wrap"; const table=document.createElement("table"); table.innerHTML="<thead><tr><th>AÇIKLAMA</th><th class=amount-cell>MİKTAR</th><th class=amount-cell>BİRİM FİYAT</th><th class=amount-cell>KDV</th><th class=amount-cell>TOPLAM</th></tr></thead>"; const tbody=document.createElement("tbody");
@@ -637,8 +639,8 @@ async function openInvoiceDetail(invoiceId){
   addAction("⇩ PDF indir","secondary",button=>downloadReport(`/api/reports/invoices/${invoice.id}/pdf`,`fatura_${invoice.invoice_number.replace(/[^\w.-]+/g,"_")}.pdf`,button,"Hazırlanıyor…","Fatura PDF'i indirildi."));
   if(invoice.paid_cents>invoice.refunded_cents)addAction("İade et","secondary can-edit",()=>openInvoiceRefund(invoice));
   if(invoice.remaining_cents>0&&!isCancelled)addAction("＋ Tahsilat Ekle","primary can-edit",()=>openInvoicePayment(invoice));
-  body.append(actionWrap);
- }catch(error){$("invoice-detail-title").textContent="Fatura ayrıntısı açılamadı";const note=document.createElement("p");note.className="form-error";note.textContent=error.message;$("invoice-detail-body").append(note);}
+  body.append(actionWrap); $("invoice-detail-title").textContent=invoice.invoice_number; $("invoice-detail-body").replaceChildren(body);
+ }catch(error){if(request.signal.aborted)return;$("invoice-detail-title").textContent="Fatura ayrıntısı açılamadı";const note=document.createElement("p");note.className="form-error";note.textContent=error.message;$("invoice-detail-body").replaceChildren(note);}
 }
 
 function setupEntryCurrency(kind,label,invoice){ // tahsilat ve iade faturanın para birimindedir, kuru kendi gününündür
@@ -675,6 +677,7 @@ $("invoice-add-customer").addEventListener("click",event=>{
 });
 $("invoice-issue-date").addEventListener("change",()=>{$("invoice-due-date").min=$("invoice-issue-date").value;if($("invoice-due-date").value<$("invoice-issue-date").value)$("invoice-due-date").value=$("invoice-issue-date").value;});
 $("invoice-detail-close").addEventListener("click",()=>$("invoice-detail-dialog").close());
+$("invoice-detail-dialog").addEventListener("close",()=>{if(!$("invoice-detail-dialog").open)invoiceDetailRequest?.abort();}); // olay geç gelir; pencere yeniden açıldıysa yeni istek sürer
 for(const id of ["invoice-payment-close","invoice-payment-cancel"])$(id).addEventListener("click",()=>$("invoice-payment-dialog").close());
 $("invoice-payment-form").addEventListener("submit",async event=>{
  event.preventDefault(); $("invoice-payment-error").textContent="";

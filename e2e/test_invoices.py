@@ -464,5 +464,118 @@ class PaymentTests(BrowserTestCase):
             expect(self.detail.get_by_role("button", name=name)).to_have_count(0)
 
 
+class LateDetailTests(BrowserTestCase):
+    """Ayrıntı penceresi yalnızca son açılan faturayı gösterir; geç gelen yanıt veya hata yazılmaz."""
+
+    def setUp(self):
+        super().setUp()
+        self.register()
+        customer = self.add_customer()
+        self.first = self.add_invoice(customer, "FTR-A", cents=100_000)
+        self.add_invoice(customer, "FTR-B", cents=200_000)
+        self.detail = self.page.locator("#invoice-detail-dialog")
+        self.held = []
+        self.open_page("invoices")
+
+    def hold_first(self):
+        """FTR-A'nın ilk ayrıntı isteği bekler; sonrakiler sunucuya gider."""
+        self.page.route(f"**/api/invoices/{self.first['id']}", self.held.append, times=1)
+
+    def open_detail(self, number):
+        self.row_button(self.row("invoices", number), "Detay").click()
+
+    def close_detail(self):
+        self.detail.get_by_role("button", name="Kapat").click()
+
+    def expect_only(self, number, total):
+        expect(self.detail.locator("#invoice-detail-title")).to_have_text(number)
+        expect(self.detail.locator(".invoice-detail-totals")).to_have_count(1)
+        expect(self.detail.locator(".invoice-detail-actions")).to_have_count(1)
+        expect(self.detail.locator(".invoice-grand-total strong")).to_have_text(total)
+        expect(self.detail.locator("#invoice-detail-body > .form-error")).to_have_count(0)
+
+    def test_late_answer_is_not_added_to_another_invoice(self):
+        self.hold_first()
+        self.open_detail("FTR-A")
+        expect(self.detail.locator("#invoice-detail-title")).to_have_text("Fatura yükleniyor…")
+        self.close_detail()
+        self.open_detail("FTR-B")
+        self.expect_only("FTR-B", "₺2.400,00")
+        self.held[0].continue_()
+        self.page.wait_for_timeout(300)
+        self.expect_only("FTR-B", "₺2.400,00")
+        self.click_and_confirm(self.detail.get_by_role("button", name="Sil", exact=True), "FTR-B numaralı fatura")
+        self.expect_invoices("FTR-A")
+
+    def test_late_error_is_not_written_to_another_invoice(self):
+        self.hold_first()
+        self.open_detail("FTR-A")
+        self.close_detail()
+        self.open_detail("FTR-B")
+        self.expect_only("FTR-B", "₺2.400,00")
+        self.held[0].fulfill(status=500, json={"error": "Geç hata"})
+        self.page.wait_for_timeout(300)
+        self.expect_only("FTR-B", "₺2.400,00")
+
+    def test_closing_the_window_cancels_the_request(self):
+        for how in ("button", "escape"):
+            with self.subTest(how):
+                self.held.clear()
+                self.hold_first()
+                self.open_detail("FTR-A")
+                expect(self.detail.locator("#invoice-detail-title")).to_have_text("Fatura yükleniyor…")
+                with self.page.expect_event("requestfailed", timeout=3000) as failed:
+                    if how == "button":
+                        self.close_detail()
+                    else:
+                        self.page.keyboard.press("Escape")
+                self.assertTrue(failed.value.url.endswith(f"/api/invoices/{self.first['id']}"))
+                expect(self.detail).to_be_hidden()
+
+    def test_closing_and_opening_at_once_keeps_the_new_request(self):
+        """Tarayıcı ``close`` olayını sonradan yollar; olay yeni açılan faturanın isteğini iptal etmemeli."""
+        self.open_detail("FTR-A")
+        self.expect_only("FTR-A", "₺1.200,00")
+        detail_button = self.row_button(self.row("invoices", "FTR-B"), "Detay").element_handle()
+        self.page.evaluate("button => { document.getElementById('invoice-detail-close').click(); button.click(); }",
+                           detail_button)
+        self.expect_only("FTR-B", "₺2.400,00")
+
+    def test_failed_detail_shows_only_the_error(self):
+        self.page.route(f"**/api/invoices/{self.first['id']}", lambda route: route.fulfill(
+            status=500, json={"error": "Sunucu hatası"}), times=1)
+        self.expect_console_error("500")
+        self.open_detail("FTR-A")
+        expect(self.detail.locator("#invoice-detail-title")).to_have_text("Fatura ayrıntısı açılamadı")
+        expect(self.detail.locator("#invoice-detail-body")).to_have_text("Sunucu hatası")
+        self.close_detail()
+        self.open_detail("FTR-A")
+        self.expect_only("FTR-A", "₺1.200,00")
+
+    def test_stale_answer_of_the_same_invoice_is_ignored_after_payment_and_refund(self):
+        self.hold_first()
+        self.open_detail("FTR-A")
+        self.page.wait_for_timeout(200)
+        stale = self.held[0].fetch()  # tahsilattan önceki hali
+        self.close_detail()
+        self.row_button(self.row("invoices", "FTR-A"), "Tahsilat Ekle").click()
+        form = self.page.locator("#invoice-payment-form")
+        form.get_by_label("Tahsilat tutarı").fill("450")
+        form.get_by_role("button", name="Tahsilatı kaydet").click()
+        self.expect_only("FTR-A", "₺1.200,00")
+        self.held[0].fulfill(response=stale)
+        self.page.wait_for_timeout(300)
+        self.expect_only("FTR-A", "₺1.200,00")
+        expect(self.detail.locator(".invoice-detail-meta")).to_contain_text("Kısmi ödendi")
+
+        self.detail.get_by_role("button", name="İade et").click()
+        form = self.page.locator("#invoice-refund-form")
+        form.get_by_label("İade tutarı").fill("50")
+        form.get_by_role("button", name="İadeyi kaydet").click()
+        expect(self.detail.locator(".invoice-detail-totals")).to_contain_text("Toplam iade")
+        self.expect_only("FTR-A", "₺1.200,00")
+        expect(self.detail.locator(".payment-history-wrap tbody tr")).to_have_count(2)
+
+
 if __name__ == "__main__":
     unittest.main()
