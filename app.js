@@ -109,9 +109,11 @@ const updateTransactionTry = () => showTryHint("transaction", $("transaction-cur
 function showTransactionCurrency() { const code = $("transaction-currency").value; $("transaction-amount-label").textContent = `Tutar (${currencyName(code)})`; showRateField("transaction", code); updateTransactionTry(); }
 $("transaction-currency").addEventListener("change", showTransactionCurrency);
 for (const id of ["amount", "transaction-rate"]) $(id).addEventListener("input", updateTransactionTry);
+let transactionVisit = 0; // kayıt sürerken pencere kapatılıp yeniden açılırsa sonuç, sonradan açılan formu etkilemez
+function setTransactionSaving(saving) { const button = $("transaction-form").querySelector("button[type=submit]"); button.disabled = saving; button.textContent = saving ? "Kaydediliyor…" : "İşlemi kaydet"; }
 async function openForm(record = null, type = "income", title = "Yeni işlem ekle") {
  if (!await loadCategories()) return;
- $("transaction-form").reset(); editingId = record?.id || null; $("dialog-title").textContent = record ? "İşlemi düzenle" : title; $("type").value = record?.type || type;
+ transactionVisit++; setTransactionSaving(false); $("transaction-form").reset(); editingId = record?.id || null; $("dialog-title").textContent = record ? "İşlemi düzenle" : title; $("type").value = record?.type || type;
  const list = categoriesOf($("type").value); fillCategorySelect($("category"), list, (record ? list.find(category => category.name === record.category) : defaultCategory(type))?.id);
  $("transaction-currency").value = record?.currency || "TRY"; showTransactionCurrency(); if (record?.foreign_cents) $("transaction-rate").value = rateText(record.exchange_rate_e4);
  $("amount").value = record ? ((record.foreign_cents ?? record.cents) / 100).toFixed(2) : ""; updateTransactionTry(); $("date").value = record?.date || today(); $("description").value = record?.description || ""; $("form-error").textContent = ""; $("transaction-dialog").showModal();
@@ -245,10 +247,13 @@ $("transaction-form").addEventListener("submit", async event => {
  const code=$("transaction-currency").value, rate=parseRate($("transaction-rate").value);
  if (code!=="TRY"&&!rate) { $("form-error").textContent=rateError(code); $("transaction-rate").focus(); return; }
  const record={type:$("type").value,currency:code,...(code==="TRY"?{cents}:{foreign_cents:cents,exchange_rate_e4:rate}),date:$("date").value,category:categoryById($("category").value)?.name,description};
+ const id=editingId, visit=transactionVisit, waiting=()=>visit===transactionVisit&&$("transaction-dialog").open; $("form-error").textContent=""; setTransactionSaving(true);
  try {
-  await api(editingId?`/api/transactions/${editingId}`:"/api/transactions",{method:editingId?"PUT":"POST",body:JSON.stringify(record)});
-  $("transaction-dialog").close(); notify(editingId?"İşlem güncellendi.":"İşlem kaydedildi."); refreshView();
- } catch(error) { $("form-error").textContent=error.message; recheckCategory(error,$("category")); }
+  await api(id?`/api/transactions/${id}`:"/api/transactions",{method:id?"PUT":"POST",body:JSON.stringify(record)});
+  if (waiting()) $("transaction-dialog").close(); notify(id?"İşlem güncellendi.":"İşlem kaydedildi."); refreshView();
+ } catch(error) {
+  if (waiting()) { $("form-error").textContent=error.message; recheckCategory(error,$("category")); } else notify(`İşlem kaydedilemedi: ${error.message}`);
+ } finally { if (visit===transactionVisit) setTransactionSaving(false); }
 });
 $("type").addEventListener("change",()=>fillCategorySelect($("category"),categoriesOf($("type").value),defaultCategory($("type").value)?.id));
 for (const id of ["add-button","empty-add"]) $(id).addEventListener("click",()=>openForm());

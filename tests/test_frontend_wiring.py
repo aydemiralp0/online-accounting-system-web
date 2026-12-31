@@ -84,6 +84,13 @@ class FrontendWiringTests(unittest.TestCase):
                 self.assertIn("refreshView();", source[:source.index(end)])
 
 
+    def test_transaction_form_is_locked_while_saving(self):
+        source = APP_JS[APP_JS.index('$("transaction-form").addEventListener("submit"'):]
+        source = source[:source.index("\n});")]
+        self.assertLess(source.index("setTransactionSaving(true)"), source.index("await api("))
+        self.assertIn("finally { if (visit===transactionVisit) setTransactionSaving(false); }", source)
+        self.assertNotIn("editingId", source[source.index("await api("):])  # hedef istekten önce alınır
+
     def test_lists_and_csv_share_the_server_side_filters(self):
         expected = {
             "transaction": ["q", "type", "category_id", "month"],
