@@ -14,9 +14,10 @@ e2e-artifacts/
 __pycache__/
 *.pyc
 *.log
-database/*.db
-database/*.db-shm
-database/*.db-wal
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
 database/backups/
 database/.secret_key
 venv/
@@ -26,6 +27,7 @@ venv/
 docx_work/
 
 # Local tools and operating system files
+.claude/
 .idea/
 .vscode/
 .codex/
