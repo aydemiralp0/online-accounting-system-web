@@ -275,7 +275,8 @@ def fmt_quantity(milli):
 
 def fmt_money(cents, currency="TRY"):
     """Format an amount as Turkish-style currency text, e.g. 1.234,50 TL or 1.234,50 USD."""
-    value = f"{abs(cents) / 100:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    whole, fractional = divmod(abs(cents), 100)
+    value = f"{whole:,}".replace(",", ".") + f",{fractional:02d}"
     return f"{'-' if cents < 0 else ''}{value} {'TL' if currency == 'TRY' else currency}"
 
 

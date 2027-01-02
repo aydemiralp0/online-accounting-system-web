@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT_DIR))
 import server
 from tests.helpers import renumber, sign_in
 from database.init_db import hash_password
+from hesap.pdf import fmt_money
 
 
 class RecordingCanvas(server.canvas.Canvas):
@@ -556,6 +557,38 @@ class ReportsExportApiTestCase(unittest.TestCase):
         self.assertEqual(self.client.get("/api/reports/summary/pdf?year=2024&month=2").status_code, 200)
         self.assertEqual(self.client.get("/api/reports/summary/pdf?year=1800&month=2").status_code, 400)
         self.assertEqual(self.client.get("/api/reports/summary/pdf?year=2026&month=13").status_code, 400)
+
+    def test_summary_pdf_preserves_cents_of_large_aggregate(self):
+        self.login()
+        total = 9_007_199_254_740_993
+        report = {
+            "period": {"title": "Kasım 2026"},
+            "cards": {"income_cents": 0, "expense_cents": total,
+                      "net_cents": -total, "pending_receivables_cents": 0},
+            "charts": {"monthly_series": [{"year": 2026, "month": "11", "month_name": "Kasım",
+                                         "income_cents": 0, "expense_cents": total, "net_cents": -total}],
+                       "categories_breakdown": [{"category": "Kira", "cents": total, "percentage": 100.0}]},
+            "lists": {"recent_transactions": [], "pending_invoices": []},
+        }
+        with mock.patch("hesap.reports.load_report", return_value=report):
+            _, drawn = self.render_pdf("/api/reports/summary/pdf?year=2026&month=11")
+        texts = [t[4] for t in drawn.texts]
+        self.assertIn("90.071.992.547.409,93 TL", texts)
+        self.assertIn("-90.071.992.547.409,93 TL", texts)
+        self.assertIn("90.071.992.547.409,93", texts)
+
+    def test_fmt_money_preserves_integer_cents(self):
+        for cents, currency, expected in (
+            (9_007_199_254_740_993, "TRY", "90.071.992.547.409,93 TL"),
+            (-9_007_199_254_740_993, "USD", "-90.071.992.547.409,93 USD"),
+            (2**63 - 1, "EUR", "92.233.720.368.547.758,07 EUR"),
+            (123456789, "GBP", "1.234.567,89 GBP"),
+            (0, "TRY", "0,00 TL"),
+            (-1, "TRY", "-0,01 TL"),
+            (100, "USD", "1,00 USD"),
+        ):
+            with self.subTest(cents=cents, currency=currency):
+                self.assertEqual(fmt_money(cents, currency), expected)
 
     def test_fmt_tl_turkish_format(self):
         self.assertEqual(server.fmt_tl(123456789), "1.234.567,89 TL")
