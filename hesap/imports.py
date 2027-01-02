@@ -187,7 +187,8 @@ def transaction_reader(connection, business_id):
             raise ValueError("İşlem türü Gelir veya Gider olmalıdır.")
         category = categories.get((kind, search_key(values["category"])))
         if category is None:
-            raise ValueError(f"“{values['category'][:60]}” adlı {values['type'].lower()} kategorisi yok.")
+            label = "gelir" if kind == "income" else "gider"
+            raise ValueError(f"“{values['category'][:60]}” adlı {label} kategorisi yok.")
         record = {"type": kind, "date": parse_date(values["date"]), "category": category,
                   "description": values["description"], "cents": 1}
         validate(record)  # tutar hatası en son bildirilir

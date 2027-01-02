@@ -106,6 +106,14 @@ class TransactionImportTests(ImportCase):
             self.assertIn(word, row["error"])
         self.assertEqual((rows[5]["line"], rows[5]["record"]), (7, SALE))
 
+    def test_missing_category_uses_normalized_transaction_type(self):
+        for text, label in (("GELİR", "gelir"), ("Gelir", "gelir"), ("gelir", "gelir"),
+                            ("GİDER", "gider"), ("Gider", "gider"), ("gider", "gider")):
+            with self.subTest(text):
+                row = self.only(f"2026-02-01;{text};Yok;X;1")
+                self.assertIsNone(row["record"])
+                self.assertEqual(row["error"], f"“Yok” adlı {label} kategorisi yok.")
+
     def test_possible_duplicates(self):
         self.save([SALE])
         rows = self.preview(HEADER + "2026-02-01;Gelir;Ürün satışı;SATIŞ;1234,50\n2026-02-02;Gelir;Hizmet geliri;Satış;1234,50\n"
